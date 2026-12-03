@@ -94,6 +94,12 @@ class DataRepo:
     def pull(self):
         if self.remote_sha() is None:
             return   # まだ誰も push していない
+        git(self.path, "fetch", "-q", "origin", self.branch, timeout=180)
+        if git(self.path, "merge-base", "HEAD", "FETCH_HEAD", check=False).returncode != 0:
+            # watch-data の履歴を整理して作り直した（force push）後。共通の祖先が無く rebase すると古い履歴を全部積み直すので、
+            # remote に合わせる（status/ は次の書き出しで書き直される）
+            git(self.path, "reset", "-q", "--hard", "FETCH_HEAD")
+            return
         git(self.path, "pull", "--rebase", "--autostash", "-q", "origin", self.branch, timeout=180)
 
     def commit_push(self, message, tries=4):

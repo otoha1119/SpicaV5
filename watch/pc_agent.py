@@ -415,6 +415,12 @@ def job_progress(repo, cfg):
         log = job_root(cfg, rid) / "_out" / "job.log"
         lines = log.read_text(encoding="utf-8", errors="replace").replace("\r", "\n").splitlines() if log.is_file() else []
         rows[rid] = {"started": info["started"], "summary": info["summary"], "log_tail": [x for x in lines if x.strip()][-20:]}
+    # 中身（jobs）が変わったときだけ書く。at（時刻）だけの書き直しは毎回 commit になり、watch-data の履歴を太らせるため
+    try:
+        if f.is_file() and json.loads(f.read_text(encoding="utf-8")).get("jobs") == rows:
+            return
+    except ValueError:
+        pass
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"at": now_iso(), "jobs": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
 
