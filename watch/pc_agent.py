@@ -647,6 +647,8 @@ def check_jobs(repo, cfg):
         del jobs[rid]
         repo.write_state("jobs", jobs)
         repo.commit_push(f"watch: {cfg['machine']} job {rid}")
+        print(f"[watch] {now_iso()[11:19]} job {rid} が終わりました（終了コード {code}）: {info.get('summary', '')}\n"
+              f"[watch] 待機中（次の依頼を {REQUEST_POLL_S} 秒ごとに確認しています）", flush=True)
 
 
 # ---------------------------------------------------------------- 依頼の処理
@@ -788,14 +790,17 @@ def handle_requests(repo, cfg):
             respond(repo, cfg, rid, fm, "エージェントが処理中に再起動しました。状態を確認してから依頼し直してください。", "failed",
                     f"{rid} は処理中にエージェントが再起動したため中断扱い")
             repo.commit_push(f"watch: {cfg['machine']} response {rid}")
+            print(f"[watch] {now_iso()[11:19]} 依頼 {rid} は前回の起動の途中で切れていたので、中断として返しました", flush=True)
             continue
         started[rid] = now_iso()
         repo.write_state("started", started)
-        print(f"[watch] 依頼 {rid}（{fm.get('kind')}）を処理します", flush=True)
+        print(f"[watch] {now_iso()[11:19]} 依頼 {rid}（{fm.get('kind')}）を処理します: {fm.get('summary', '')}", flush=True)
+        t_req = time.time()
         try:
             if fm.get("kind") == "job":   # 応答は終わったときに check_jobs が書く
                 start_job(repo, cfg, rid, fm)
                 repo.commit_push(f"watch: {cfg['machine']} job {rid} 開始")   # jobs の記録をすぐ残す（再読み込みで失わない）
+                print(f"[watch] {now_iso()[11:19]} job {rid} を起動しました（裏で実行中。終わったらここに出ます）", flush=True)
                 continue
             if fm.get("kind") == "stop":
                 n = stop(cfg, resolve_run(repo.path, cfg, need(fm, "run", f.name)))
@@ -807,6 +812,14 @@ def handle_requests(repo, cfg):
             result, summary, detail = "failed", f"{rid} の処理でエラー: {one_line(str(e))}", traceback.format_exc()
         respond(repo, cfg, rid, fm, detail, result, summary)
         repo.commit_push(f"watch: {cfg['machine']} response {rid}")
+        # 窓を見ている研究者に、終わったことと今は待機中であることが分かるようにする（研究者の指示 2026-12-14。前は「処理します」の行だけで、終わっても何も出なかった）
+        print(f"[watch] {now_iso()[11:19]} 依頼 {rid} が終わりました（{result}、{fmt_dur(time.time() - t_req)}）: {summary}\n"
+              f"[watch] 待機中（次の依頼を {REQUEST_POLL_S} 秒ごとに確認しています）", flush=True)
+
+
+def fmt_dur(sec):
+    sec = int(sec)
+    return f"{sec // 60} 分 {sec % 60} 秒" if sec >= 60 else f"{sec} 秒"
 
 
 def hard_stops(repo, cfg, data):
