@@ -826,15 +826,25 @@ def audit_windows(cfg, verbose=False):
         print(f"[watch] ウィンドウの監査に失敗（続行）: {e}", flush=True)
 
 
+def reload_mtimes():
+    """再読み込みの合図にするファイルの更新時刻: pc_agent.py と pc_config.json（設定は loop の開始時にしか読まないため。
+    2026-12-14 PC1: Codex が projects.subaru を足しても、再起動するまで subaru を見なかった）。"""
+    out = []
+    for f in (Path(__file__).resolve(), PC_CONFIG):
+        try:
+            out.append(f.stat().st_mtime)
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
 def self_reload_if_updated(started_mtime):
-    """watch/pc_agent.py が更新されていたら、文法を確かめてから自分を同じ引数で再実行する（研究者が agent を立ち上げ直さなくてよいように）。
+    """watch/pc_agent.py か pc_config.json が更新されていたら、確かめてから自分を同じ引数で再実行する（研究者が agent を立ち上げ直さなくてよいように）。
+    pc_agent.py は文法、pc_config.json は load_cfgs() が通ること。だめなら再読み込みしない（今の設定のまま動き続ける）。
     job の状態は data リポジトリの state に入っているので失われない。"""
     me = Path(__file__).resolve()
-    try:
-        mtime = me.stat().st_mtime
-    except OSError:
-        return
-    if mtime == started_mtime:
+    mtime = reload_mtimes()
+    if None in mtime or mtime == started_mtime:
         return
     import py_compile
     try:
@@ -842,7 +852,13 @@ def self_reload_if_updated(started_mtime):
     except py_compile.PyCompileError as e:
         print(f"[watch] pc_agent.py が更新されたが文法エラーなので再読み込みしない: {e}", flush=True)
         return
-    print(f"[watch] pc_agent.py が更新されたので再読み込みします（{now_iso()}）", flush=True)
+    if mtime[1] != started_mtime[1]:
+        try:
+            load_cfgs()
+        except Exception as e:
+            print(f"[watch] pc_config.json が更新されたが読めないので再読み込みしない: {e}", flush=True)
+            return
+    print(f"[watch] pc_agent.py か pc_config.json が更新されたので再読み込みします（{now_iso()}）", flush=True)
     sys.stdout.flush()
     os.execv(sys.executable, [sys.executable, str(me)] + sys.argv[1:])
 
@@ -890,7 +906,7 @@ def loop(cfgs):
         print(f"[watch] {cfg['machine']} のエージェントを開始: {name}（runner {cfg['runner']}、依頼の確認 {REQUEST_POLL_S} 秒ごと、"
               f"数値の送信 {cfg['interval_s']} 秒ごと）", flush=True)
     last_audit = time.time()
-    started_mtime = Path(__file__).resolve().stat().st_mtime
+    started_mtime = reload_mtimes()
     first = next(iter(cfgs.values()))   # ウィンドウの監査は PC で 1 回（launch_shell は全プロジェクト共通）
     while True:
         try:
