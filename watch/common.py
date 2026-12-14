@@ -19,7 +19,8 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SHARED_CONFIG = HERE / "config.json"
+SHARED_CONFIG = HERE / "config.json"   # project spica（最初からあるプロジェクト）の共有設定
+DEFAULT_PROJECT = "spica"   # --project を付けない呼び出し（既存の skill・Codex の手順・PC3〜5 の設定）は spica として扱う
 SECRETS_FILE = Path.home() / ".config" / "autostudy" / "secrets.env"   # auto-study と共用の bot トークン
 DISCORD_API = "https://discord.com/api/v10"
 DISCORD_MAX = 1900   # 本文の上限（Discord は 2000 文字。余裕を残して切る）
@@ -47,8 +48,15 @@ def need(cfg, key, where):
     return cfg[key]
 
 
-def shared_config():
-    return load_json(SHARED_CONFIG)
+def config_path(project=DEFAULT_PROJECT):
+    """プロジェクトの共有設定（data ブランチ名・Discord のチャンネル）。spica は config.json、ほかは config_<project>.json。"""
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", project):
+        raise WatchError(f"プロジェクト名が不正です: {project!r}")
+    return SHARED_CONFIG if project == DEFAULT_PROJECT else HERE / f"config_{project}.json"
+
+
+def shared_config(project=DEFAULT_PROJECT):
+    return load_json(config_path(project))
 
 
 def now_stamp():
@@ -213,13 +221,15 @@ def discord_api(method, path, token, payload=None, files=None):
     raise WatchError(f"Discord {method} {path} が rate limit で失敗しました")
 
 
-def discord_post(kind, text, files=None, mention=False, token=None):
-    """kind = 'log' | 'call' | 'chat'。call は呼び出し先のユーザーにメンションする。files = [Path]。"""
-    cfg = need(shared_config(), "discord", "watch/config.json")
-    channel = need(cfg, f"{kind}_channel_id", "watch/config.json の discord")
+def discord_post(kind, text, files=None, mention=False, token=None, project=DEFAULT_PROJECT):
+    """kind = 'log' | 'call' | 'chat'。call は呼び出し先のユーザーにメンションする。files = [Path]。
+    チャンネルはプロジェクトの共有設定（config_path(project)）から選ぶ。"""
+    where = config_path(project).name
+    cfg = need(shared_config(project), "discord", where)
+    channel = need(cfg, f"{kind}_channel_id", f"{where} の discord")
     token = token or discord_token()
     if mention:
-        text = f"<@{need(cfg, 'call_user_id', 'watch/config.json の discord')}> " + text
+        text = f"<@{need(cfg, 'call_user_id', f'{where} の discord')}> " + text
     if len(text) > DISCORD_MAX:
         text = text[:DISCORD_MAX] + " …（以下略）"
     payload = {"content": text, "allowed_mentions": {"parse": ["users"]}}

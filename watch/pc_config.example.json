@@ -6,9 +6,44 @@
   "interval_s": 300,
   "active_min": 30,
   "extra_roots": [],
-  "codex_cmd": ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "-C", "{repo_dir}", "-o", "{out}", "-"],
+  "codex_cmd": [
+    "codex",
+    "exec",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "-C",
+    "{repo_dir}",
+    "-o",
+    "{out}",
+    "-"
+  ],
   "codex_timeout_s": 1800,
   "discord": true,
   "launch_shell": "wsl",
-  "git_bash": "C:/Program Files/Git/git-bash.exe"
+  "git_bash": "C:/Program Files/Git/git-bash.exe",
+  "projects": {
+    "subaru": {
+      "runner": "wsl_venv",
+      "repo_dir": "C:/Users/<you>/Documents/subaru",
+      "wsl_repo_dir": "/mnt/c/Users/<you>/Documents/subaru",
+      "workdir": "mri2026/starter",
+      "data_rel": "mri2026",
+      "venv": "~/.venvs/mri2026",
+      "data_dir": "C:/Users/<you>/Documents/subaru-watch-data",
+      "interval_s": 120,
+      "active_min": 30,
+      "codex_cmd": [
+        "codex",
+        "exec",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "-C",
+        "{repo_dir}",
+        "-o",
+        "{out}",
+        "-"
+      ],
+      "codex_timeout_s": 1800,
+      "discord": true,
+      "yield_to": "spica"
+    }
+  }
 }

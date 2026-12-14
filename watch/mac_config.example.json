@@ -1,4 +1,10 @@
 {
   "data_dir": "/Users/otoha/Documents/program/SpicaV5-watch-data",
-  "work_dir": "/Users/otoha/Documents/program/SpicaV5-watch-work"
+  "work_dir": "/Users/otoha/Documents/program/SpicaV5-watch-work",
+  "projects": {
+    "subaru": {
+      "data_dir": "/Users/otoha/Documents/program/subaru-watch-data",
+      "work_dir": "/Users/otoha/Documents/program/subaru-watch-work"
+    }
+  }
 }

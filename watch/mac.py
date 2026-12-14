@@ -12,8 +12,10 @@
     python3 watch/mac.py chat-inbox               # #watch-chat の研究者の未読メッセージを表示して既読にする
     python3 watch/mac.py chat "..." [--file x.md] # #watch-chat に返事する（.md / .txt だけ添付可）
     python3 watch/mac.py install-skill            # watch/skill を ~/.claude/skills/watch-training に symlink
+    python3 watch/mac.py --project subaru status  # spica 以外のプロジェクトは --project で選ぶ（付けなければ spica）
 
-設定は watch/mac_config.json（例: mac_config.example.json）。
+設定は watch/mac_config.json（例: mac_config.example.json）。spica 以外のプロジェクトは mac_config.json の projects.<名前> に
+data_dir / work_dir を書き、共有設定は watch/config_<名前>.json（data ブランチ名・Discord のチャンネル）。
 """
 import argparse
 import json
@@ -23,19 +25,37 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (DISCORD_MAX, HERE, SHARED_CONFIG, DataRepo, WatchError, discord_api, discord_post, discord_token,  # noqa: E402
-                    git, load_json, need, now_iso, now_stamp, one_line, read_doc, shared_config, write_doc)
+from common import (DEFAULT_PROJECT, DISCORD_MAX, HERE, DataRepo, WatchError, config_path, discord_api,  # noqa: E402
+                    discord_post as _discord_post, discord_token, git, load_json, need, now_iso, now_stamp, one_line, read_doc,
+                    shared_config as _shared_config, write_doc)
 
 MAC_CONFIG = HERE / "mac_config.json"
 KINDS = ["stop", "run", "resume", "free", "job"]
 SKILL_LINK = Path.home() / ".claude" / "skills" / "watch-training"
 SUMMARY_TAG_HINTS = ("loss", "val/", "diag/", "sigma", "fid", "D_", "G_")
 CHAT_POLL_S = 10   # wait が #watch-chat を見る間隔（Discord への問い合わせは軽い。git の ls-remote は --poll 秒ごとのまま）
+PROJECT = DEFAULT_PROJECT   # --project で選ぶ。main() が設定する
+
+
+def shared_config():
+    return _shared_config(PROJECT)
+
+
+def discord_post(kind, text, files=None, mention=False):
+    return _discord_post(kind, text, files=files, mention=mention, project=PROJECT)
+
+
+def project_mac_config():
+    """mac_config.json のうち、このプロジェクトの分（spica は直下、ほかは projects.<名前>）。"""
+    cfg = load_json(MAC_CONFIG)
+    if PROJECT == DEFAULT_PROJECT:
+        return cfg, str(MAC_CONFIG)
+    return need(need(cfg, "projects", str(MAC_CONFIG)), PROJECT, f"{MAC_CONFIG} の projects"), f"{MAC_CONFIG} の projects.{PROJECT}"
 
 
 def repo():
-    cfg = load_json(MAC_CONFIG)
-    return DataRepo(need(cfg, "data_dir", str(MAC_CONFIG)), need(shared_config(), "data_branch", str(SHARED_CONFIG)))
+    cfg, where = project_mac_config()
+    return DataRepo(need(cfg, "data_dir", where), need(shared_config(), "data_branch", str(config_path(PROJECT))))
 
 
 # ---------------------------------------------------------------- setup
@@ -62,8 +82,8 @@ def setup():
             print(f"[watch] チャンネル #{name} を作りました")
         d[f"{kind}_channel_id"] = ch["id"]
     d["call_user_id"] = d.get("call_user_id") or guild["owner_id"]
-    SHARED_CONFIG.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[watch] {SHARED_CONFIG} にチャンネル id を書きました（commit して学習 PC と共有する）")
+    config_path(PROJECT).write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"[watch] {config_path(PROJECT)} にチャンネル id を書きました（commit して学習 PC と共有する）")
 
 
 # ---------------------------------------------------------------- wait / sync / status
@@ -191,10 +211,10 @@ CHAT_KINDS = {"chat": "#watch-chat", "ideas": "#watch-ideas"}   # 研究者と�
 
 
 def chat_config(kind="chat"):
-    d = need(shared_config(), "discord", str(SHARED_CONFIG))
+    d = need(shared_config(), "discord", str(config_path(PROJECT)))
     return {"kind": kind, "name": CHAT_KINDS[kind],
-            "channel": need(d, f"{kind}_channel_id", f"{SHARED_CONFIG} の discord（mac.py setup-chat / setup-ideas で作る）"),
-            "user": need(d, "call_user_id", f"{SHARED_CONFIG} の discord")}
+            "channel": need(d, f"{kind}_channel_id", f"{config_path(PROJECT)} の discord（mac.py setup-chat / setup-ideas で作る）"),
+            "user": need(d, "call_user_id", f"{config_path(PROJECT)} の discord")}
 
 
 def chat_state(r, tok, chat):
@@ -280,8 +300,10 @@ def chat_send(text, files, kind="chat"):
 
 def setup_ideas():
     """#watch-ideas（手法・方針の議論用）を作って config に入れる。setup_chat と同じ作り。"""
+    if PROJECT != DEFAULT_PROJECT:   # 名前だけでチャンネルを探すので、ほかのプロジェクトでは spica の #watch-ideas を拾ってしまう
+        raise WatchError(f"setup-ideas は {DEFAULT_PROJECT} だけです")
     cfg = shared_config()
-    d = need(cfg, "discord", str(SHARED_CONFIG))
+    d = need(cfg, "discord", str(config_path(PROJECT)))
     if d.get("ideas_channel_id"):
         print(f"[watch] #watch-ideas は設定済みです（{d['ideas_channel_id']}）")
         return
@@ -295,18 +317,18 @@ def setup_ideas():
                          {"name": name, "type": 0, "parent_id": cat["id"] if cat else None,
                           "topic": "手法・方針の議論（Mac の Claude と研究者）。監視の報告は #watch-log / #watch-call、運用の会話は #watch-chat"})
     d["ideas_channel_name"], d["ideas_channel_id"] = name, ch["id"]
-    SHARED_CONFIG.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    config_path(PROJECT).write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"[watch] #watch-ideas を用意しました（{ch['id']}）。watch/config.json を commit してください")
 
 
 def setup_chat():
     cfg = shared_config()
-    d = need(cfg, "discord", str(SHARED_CONFIG))
+    d = need(cfg, "discord", str(config_path(PROJECT)))
     if d.get("chat_channel_id"):
         print(f"[watch] #watch-chat は設定済みです（{d['chat_channel_id']}）")
         return
     tok = discord_token()
-    name = "watch-chat"
+    name = d.get("chat_channel_name") or "watch-chat"   # spica は watch-chat。ほかのプロジェクトは config_<名前>.json に名前を書く
     chans = discord_api("GET", f"/guilds/{need(d, 'guild_id', 'discord')}/channels", tok)
     cat = next((c for c in chans if c["type"] == 4 and c["name"] == need(d, "category", "discord")), None)
     if cat is None:
@@ -316,8 +338,8 @@ def setup_chat():
     ch = discord_api("POST", f"/guilds/{d['guild_id']}/channels", tok,
                      {"name": name, "type": 0, "parent_id": cat["id"], "topic": "train-watch: 研究者とホストの Claude の会話"})
     d["chat_channel_name"], d["chat_channel_id"] = name, ch["id"]
-    SHARED_CONFIG.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[watch] チャンネル #{name} を作り、{SHARED_CONFIG} に id を書きました（commit して共有する）")
+    config_path(PROJECT).write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"[watch] チャンネル #{name} を作り、{config_path(PROJECT)} に id を書きました（commit して共有する）")
 
 
 # ---------------------------------------------------------------- request / log / call
@@ -384,6 +406,8 @@ def fetch_blobs(rid, to):
 
 
 def install_skill():
+    if PROJECT != DEFAULT_PROJECT:
+        raise WatchError(f"install-skill は {DEFAULT_PROJECT} だけです（ほかのプロジェクトの skill はそのリポジトリの .claude/skills に置く）")
     src = HERE / "skill"
     SKILL_LINK.parent.mkdir(parents=True, exist_ok=True)
     if SKILL_LINK.is_symlink() or SKILL_LINK.exists():
@@ -396,7 +420,9 @@ def install_skill():
 
 
 def main():
+    global PROJECT
     ap = argparse.ArgumentParser()
+    ap.add_argument("--project", default=DEFAULT_PROJECT, help=f"対象のプロジェクト（付けなければ {DEFAULT_PROJECT}）")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup")
     s = sub.add_parser("wait")
@@ -438,6 +464,8 @@ def main():
     sub.add_parser("install-skill")
     a = ap.parse_args()
     try:
+        config_path(a.project)   # 名前の確認
+        PROJECT = a.project
         if a.cmd == "setup":
             setup()
         elif a.cmd == "wait":

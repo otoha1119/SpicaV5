@@ -20,6 +20,44 @@ Discord: #watch-log（やり取りの履歴・改良内容の md）、#watch-cal
 - **#watch-chat**（2026-11-04 追加）: 外出先から Discord でホストの Claude と会話する（Remote Control / 公式 channels は使わない）。`mac.py wait` は git の更新（status/ だけの更新を除く）に加え、#watch-chat に `call_user_id` 本人が書いた bot 以外のメッセージが来ても終わる。`mac.py chat-inbox` で読んで既読に（既読位置は data_dir/.local/chat.json）、`mac.py chat "..." [--file x.md]` で返事（.md / .txt だけ添付）。初回は `mac.py setup-chat`。bot の **Message Content Intent**（Developer Portal → Bot → Privileged Gateway Intents）を有効にしておくこと（無効だと本文が空で届き、chat-inbox がエラーで止まる）
 - 自律範囲: 停止は承認なし。パラメータと、それに伴うバグの修正は同じブランチで直してよい。新しい損失・構造などの大きな変更は、新しいブランチを切るなら可。今のブランチへの大きな変更と Pivot は研究者の承認（#watch-call）。詳細は `skill/SKILL.md` と `codex_prompt.md`
 
+## 複数のプロジェクト（2026-12-14、MRI2026 = subaru を追加）
+
+1 台の PC の pc_agent 1 本で、Spica と subaru（研究室の Kaggle コンペ MRI2026、リポジトリ otoha1119/subaru）を両方見る。
+
+| | spica（今まで） | subaru |
+|---|---|---|
+| 設定 | `pc_config.json` の直下 | `pc_config.json` の `projects.subaru`（runner `wsl_venv`） |
+| 学習の場所 | Docker のコンテナ `spicav5` | WSL の venv（`~/.venvs/mri2026`）。リポジトリは Windows 側に置き、WSL からは `/mnt/c/...` で読む |
+| 数値 | TensorBoard の scalar（`exporter.py`、コンテナ内） | `outputs/<run>/log.csv`（`csv_exporter.py`、ホストの python） |
+| 起動 | `pc_agent launch -- bash start.sh ...` | `pc_agent --project subaru launch -- python baseline/train.py`（`mri2026/starter` で venv を有効にして起動。同時に 1 つだけ） |
+| data リポジトリ | otoha1119/SpicaV5-watch-data | otoha1119/subaru-watch-data（どちらもブランチ `watch-data`） |
+| 共有設定 | `config.json`（Discord カテゴリ spica-watch） | `config_subaru.json`（カテゴリ subaru-watch、#subaru-log / #subaru-call / #subaru-chat） |
+| Codex の手順書 | `codex_prompt.md` | `codex_prompt_subaru.md` |
+| Mac の skill | `/watch-training`（`watch/skill`） | `/watch-subaru`（subaru の `.claude/skills`。git 管理外） |
+
+- `--project` を付けない呼び出し（今までの skill・Codex の手順・PC3〜5 の設定）は spica として動く。`projects` が無い PC の動きは変わらない
+- **GPU は Spica 優先**（研究者の決定 2026-12-14）: subaru の `yield_to: spica`。Spica の学習中は subaru の launch を断り、subaru の学習中に Spica の学習が始まったら（Codex の launch でも手で起動しても）subaru を止めて応答（kind autostop）を返す
+- subaru の job は WSL の venv で `.watch_jobs/<id>/` を cwd にして走る。データは worktree に無いので、本体のデータを環境変数 `BRATS_DATA` で指す（ベースラインの `common.py` がこれを読む）
+- loop はプロジェクトごとに try を分けて回す。片方でエラーが出ても、もう片方は止まらない
+
+### PC1 に subaru を足す手順（初回だけ）
+
+1. Windows 側に subaru を clone する（改行を変えない）:
+   ```bash
+   cd ~/Documents
+   git clone -c core.autocrlf=false https://github.com/otoha1119/subaru.git subaru
+   git clone -b watch-data https://github.com/otoha1119/subaru-watch-data.git subaru-watch-data
+   ```
+2. WSL（Ubuntu）で venv を作り、データを入れる。Kaggle のトークンは WSL の `~/.kaggle/access_token` に置く:
+   ```bash
+   cd /mnt/c/Users/<you>/Documents/subaru/mri2026/starter && bash setup.sh
+   ~/.venvs/mri2026/bin/pip install kagglehub
+   ~/.venvs/mri2026/bin/python -c "import kagglehub, shutil; p = kagglehub.competition_download('mri2026'); shutil.copytree(p, '/mnt/c/Users/<you>/Documents/subaru/mri2026', dirs_exist_ok=True, ignore=shutil.ignore_patterns('starter'))"
+   ```
+   （`starter/` は git のコードを使う。Kaggle の配布物で上書きしない）
+3. `pc_config.json` に `projects.subaru` を足す（`pc_config.example.json` を参照。`repo_dir` / `wsl_repo_dir` / `data_dir` を書き換える）
+4. pc_agent を起動し直す（`start_agent.bat` は起動のたびに git pull する）。`python watch/pc_agent.py --project subaru running` と `export` で確かめる
+
 ## 学習 PC のセットアップ（Windows、Git Bash）
 
 1. 必要なもの: Git for Windows（Git Bash）、Python 3（start.sh と同じもの）、Docker Desktop（既存）、**Codex CLI**（`npm i -g @openai/codex` → `codex login`）
