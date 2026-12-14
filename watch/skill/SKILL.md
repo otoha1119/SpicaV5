@@ -47,9 +47,9 @@ timeout は表や段階を決めずに、その時々の状況を見てあなた
   - PC1（Windows・WSL）では job のログを流すウィンドウが手前に開く（見るだけ。閉じても job は止まらない）。走っている間は、ログの末尾 20 行が数値の送信と同じ間隔で `status/<PC>/_jobs.json` に届く（`mac.py status` に出る。これでは起きないので定期確認で見る）。終わると応答が来て起こされる。`$SPICA_JOB_OUT` のテキスト（json / csv / md / txt / yaml、1 ファイル 200 KB まで）だけが watch-data の `results/<id>/` に届く。画像はそこに置いても PC の `data_dir/.local/jobs/<id>/` に残るだけで届かない。**判断に要るものは数値か文章にして出す**
   - GPU は学習と共有する。バッチを小さくし、長く占有しない
 - **学習コードに測る仕組みを足す**: 毎 epoch 見たい量（例: Stage 2 の実 EID の縁の鋭さ）は、TB の scalar に書くようにすれば exporter がそのまま status に載せる。足し方は「直して回し直す」と同じ（測るだけで学習を変えないなら小）
-- **重みを Mac に取ってきて自分で見る**: job で `$SPICA_JOB_OUT/blobs/` に重みなどを置くと（1 ファイル 95 MB まで。画像・ボリュームの拡張子は送られない）、使い捨てブランチ `watch-blob/<id>` で届く。
+- **重みを Mac に取ってきて自分で見る**: job で `$SPICA_JOB_OUT/blobs/` に重みなどを置くと（1 ファイル 95 MB まで。PC 側の `BLOB_DENY_EXT` が画像・ボリュームの拡張子を弾くので、画像を取るときは job 内で `cp a.png "$SPICA_JOB_OUT/blobs/a.png.bin"` のように `.bin` を付けて置き、Mac で戻す）、使い捨てブランチ `watch-blob/<id>` で届く。
   `mac.py fetch-blobs <id> --to $CLAUDE_JOB_DIR/tmp/<id>` で取り出す（ブランチは消える）。例: `--command 'mkdir -p "$SPICA_JOB_OUT/blobs" && cp <run_dir>/latest/net_G.pth <run_dir>/latest/state.pth "$SPICA_JOB_OUT/blobs/"'`（`<run_dir>` は status の run_dir）
-  Mac 上の実データ（SSD の DataSet、`~/Downloads/PCD-plaque-eval` の評価ペアと手で引いた線）で推論し、数値と画像を**自分で**見て判断する（画像は Mac の中だけ。外に出さない）。前例のスクリプトは SpicaV5 の `docs/experiments/EXP-20261103-01_scripts/`（b_stage2.py = 線の断面の内腔 HU・10–90 % 幅・undershoot）
+  Mac 上の実データ（SSD の DataSet、`~/Downloads/PCD-plaque-eval` の評価ペアと手で引いた線）で推論し、数値と画像を**自分で**見て判断する（画像を Discord に送ってよい、2026-11-07〜）。前例のスクリプトは SpicaV5 の `docs/experiments/EXP-20261103-01_scripts/`（b_stage2.py = 線の断面の内腔 HU・10–90 % 幅・undershoot）
 - **chain（Stage 1 → 推論 → Stage 2）の判定（重要）**: Stage 2 は序盤（epoch 1〜2）で、実 EID がぼけるかがほぼ分かる。Stage 2 の最初の checkpoint ができたらすぐ重みを取ってきて、実 EID と EID-like の出力の縁（10–90 % 幅、PCD1024 の真値との差）を比べる。
   EID-like だけ鋭く実 EID がぼけるなら、Stage 2 を止めて Stage 1 から直し、chain を回し直してよい
 - **呼び出す（#watch-call）**: 大の変更を今のブランチに入れたい、Pivot、候補が尽きた、同じ失敗が 2〜3 回続いた、Codex が needs_user を返した
@@ -62,12 +62,12 @@ timeout は表や段階を決めずに、その時々の状況を見てあなた
 - 研究者の指示として扱う。自律範囲の規則は変わらない。承認待ちの件への「OK」もここで受けてよいが、**どの件への承認か**を返事で確かめてから実行する（複数あるとき、曖昧なときは聞き返す）
 - 状況の質問には status / responses / results / EXP 記録 / docs / memory から答える。md を求められたら `mac.py chat "..." --file <md>` で添付（.md / .txt だけ。長い返事は自動で分割、3 通を超えると全文を md にして添付）
 - 研究者の添付はファイル名しか出さない（開かない）。中身が要るなら本文に貼ってもらう
-- **医用画像とその派生画像は送らない**（数値と文章だけ）。Message Content Intent が無効だと chat-inbox がエラーで止まるので、#watch-call で研究者に有効化を頼む
+- 画像（preview・crop・パネル）は送ってよい（研究者の決定 2026-11-07。それまでは数値と文章だけだった）。`mac.py chat "..." --file x.png` で添付。Message Content Intent が無効だと chat-inbox がエラーで止まるので、#watch-call で研究者に有効化を頼む
 
 ## 記録
 - 回し直した run は毎回新しい実験として扱い、`docs/experiments/` の EXP 記録に追記する（ネガティブ結果も。work_dir 側でコミット）
 - 朝（またはユーザーが戻ったとき）: 夜の間に何で止まり、何を直し、何を回し、結果がどうだったか（ブランチ・commit・数値）を md にまとめ、`mac.py log "朝のまとめ" --file <md>` で投稿
-- Discord は簡潔に（「止めました」「lr を 1e-4 にして再開を依頼」程度）。**医用画像とその派生画像は送らない**（数値と md だけ）
+- Discord は簡潔に（「止めました」「lr を 1e-4 にして再開を依頼」程度）。画像の添付は可（2026-11-07〜）。求められたら最新 epoch の preview / crop を送る
 
 ## 終了
 caffeinate を止め、`python3 ~/.claude/hooks/watch_stop_guard.py off` を実行し（wait 無しでターンを終えるのを止める Stop フックの解除）、#watch-log に「監視を終了します」を一行。

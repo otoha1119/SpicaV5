@@ -223,9 +223,9 @@ def discord_post(kind, text, files=None, mention=False, token=None):
     if len(text) > DISCORD_MAX:
         text = text[:DISCORD_MAX] + " …（以下略）"
     payload = {"content": text, "allowed_mentions": {"parse": ["users"]}}
-    for f in files or []:   # 送ってよいのは Markdown とテキストだけ（医用画像とその派生画像を送らないため）
-        if Path(f).suffix.lower() not in (".md", ".txt"):
-            raise WatchError(f"Discord に添付できるのは .md / .txt だけです: {f}")
+    for f in files or []:   # Markdown・テキストと画像（研究者の決定 2026-11-07。それまでは画像を送らなかった）
+        if Path(f).suffix.lower() not in (".md", ".txt", ".png", ".jpg", ".jpeg", ".pdf"):
+            raise WatchError(f"Discord に添付できるのは .md / .txt / .png / .jpg / .jpeg / .pdf だけです: {f}")
     att = [(Path(f).name, Path(f).read_bytes()) for f in (files or [])]
     return discord_api("POST", f"/channels/{channel}/messages", token, payload, att or None)
 
