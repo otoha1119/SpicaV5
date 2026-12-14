@@ -1,0 +1,14 @@
+{
+  "data_branch": "watch-data",
+  "discord": {
+    "guild_id": "1276078209993150496",
+    "category": "subaru-watch",
+    "log_channel_name": "subaru-log",
+    "call_channel_name": "subaru-call",
+    "chat_channel_name": "subaru-chat",
+    "call_user_id": "697046306165620796",
+    "log_channel_id": "1581978312069091438",
+    "call_channel_id": "1581978313583366184",
+    "chat_channel_id": "1581978318713135146"
+  }
+}

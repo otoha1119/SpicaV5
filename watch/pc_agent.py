@@ -6,8 +6,14 @@
     python watch/pc_agent.py launch -- bash start.sh PC1 resume <run> --lr 1e-4   # 学習を裏で起動（Codex はこれを使う）
     python watch/pc_agent.py export               # 書き出しを 1 回だけ（確認用。push しない）
     python watch/pc_agent.py jobs                 # 走っている job（kind job の依頼）を表示
+    python watch/pc_agent.py --project subaru running   # spica 以外のプロジェクトは --project で選ぶ（付けなければ spica）
 
 設定は watch/pc_config.json（例: pc_config.example.json）。既定値は持たない。
+1 台の PC で複数のプロジェクトを見る（2026-12-14、MRI2026 = subaru を追加）:
+  - pc_config.json の直下のキーが project spica（Docker のコンテナで学習。今までどおり）
+  - "projects": {"subaru": {...}} が project subaru（runner wsl_venv = WSL の venv で学習し、log.csv を読む）
+  - loop は 1 本で全部のプロジェクトを順に回す。プロジェクトごとに data リポジトリ・Discord のチャンネル・Codex の手順書が別
+  - yield_to: そのプロジェクトは指定したプロジェクトに GPU を譲る（相手の学習中は起動しない・相手が始めたら止める）
 """
 import argparse
 import json
@@ -23,8 +29,9 @@ import traceback
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (HERE, DataRepo, WatchError, discord_post, discord_token, git, load_json, need, now_iso,  # noqa: E402
-                    now_stamp, one_line, read_doc, shared_config, write_doc)
+import csv_exporter  # noqa: E402
+from common import (DEFAULT_PROJECT, HERE, DataRepo, WatchError, config_path, discord_post, discord_token, git,  # noqa: E402
+                    load_json, need, now_iso, now_stamp, one_line, read_doc, shared_config, write_doc)
 
 PC_CONFIG = HERE / "pc_config.json"
 REQUEST_POLL_S = 60   # 依頼の確認間隔（git の pull だけなので軽い）。数値の書き出しは pc_config の interval_s ごと
@@ -33,6 +40,13 @@ WINDOW_AUDIT_S = 300        # pc_agent が自分の開いたウィンドウを�
 WINDOW_MARK = "SPICA_WATCH_WIN=1"   # pc_agent が開いた bash の環境変数の印（監査はこの印のある bash だけを対象にする。研究者の端末は触らない）
 KEYS = ["machine", "repo_dir", "data_dir", "container", "interval_s", "active_min", "codex_cmd", "codex_timeout_s",
         "discord", "launch_shell", "git_bash"]
+# runner ごとの必須キー。docker = project spica（pc_config.json の直下）、wsl_venv = projects の下（Docker を使わず WSL の venv で学習）
+RUNNER_KEYS = {
+    "docker": KEYS,
+    "wsl_venv": ["machine", "repo_dir", "wsl_repo_dir", "workdir", "data_rel", "venv", "data_dir", "interval_s", "active_min",
+                 "codex_cmd", "codex_timeout_s", "discord", "launch_shell", "git_bash", "yield_to"],
+}
+SHARED_TOP = ["machine", "launch_shell", "git_bash"]   # projects の下のプロジェクトが pc_config.json の直下から引き継ぐキー（PC で共通）
 RESULT_RE = re.compile(r"^RESULT:\s*(ok|failed|needs_user)\s*$", re.M)
 
 # コンテナ内で学習プロセスを列挙する（tensorboard・推論を除き、train*.py を動かしている python）。
@@ -67,12 +81,146 @@ for p in sys.argv[2:]:
 """
 
 
-def load_cfg():
-    cfg = load_json(PC_CONFIG)
-    for k in KEYS:
-        if k not in cfg:
-            raise WatchError(f"{PC_CONFIG} に {k} がありません（pc_config.example.json を参照）")
-    return cfg
+def load_cfgs():
+    """全部のプロジェクトの設定を {名前: cfg} で返す。直下 = spica（runner docker）、projects の下 = ほかのプロジェクト。"""
+    raw = load_json(PC_CONFIG)
+    cfgs = {DEFAULT_PROJECT: {**{k: v for k, v in raw.items() if k != "projects"}, "project": DEFAULT_PROJECT, "runner": "docker"}}
+    for name, p in (raw.get("projects") or {}).items():
+        config_path(name)   # 名前の確認
+        if name in cfgs:
+            raise WatchError(f"{PC_CONFIG} の projects に {name} は置けません（直下が {DEFAULT_PROJECT}）")
+        if p.get("runner") not in RUNNER_KEYS or p.get("runner") == "docker":
+            raise WatchError(f"{PC_CONFIG} の projects.{name}.runner は wsl_venv です（docker は直下の {DEFAULT_PROJECT} だけ）")
+        cfgs[name] = {**{k: raw[k] for k in SHARED_TOP if k in raw}, **p, "project": name}
+    for name, cfg in cfgs.items():
+        for k in RUNNER_KEYS[cfg["runner"]]:
+            if k not in cfg:
+                where = "" if name == DEFAULT_PROJECT else f" の projects.{name}"
+                raise WatchError(f"{PC_CONFIG}{where} に {k} がありません（pc_config.example.json を参照）")
+        y = cfg.get("yield_to")
+        if y and y not in cfgs:
+            raise WatchError(f"{PC_CONFIG} の projects.{name}.yield_to: {y} というプロジェクトがありません")
+    return cfgs
+
+
+def load_cfg(project=DEFAULT_PROJECT):
+    cfgs = load_cfgs()
+    if project not in cfgs:
+        raise WatchError(f"{PC_CONFIG} にプロジェクト {project} がありません（projects に足す）")
+    return cfgs[project]
+
+
+def is_wsl(cfg):
+    return cfg["runner"] == "wsl_venv"
+
+
+# ---------------------------------------------------------------- runner wsl_venv（WSL の bash。Mac・Linux での試験ではこの機械の bash）
+
+def host_bash(script, timeout=120):
+    """スクリプトを WSL の bash（Windows）か、この機械の bash に標準入力で流す。stdout を返す。
+    引数で渡さないのは、wsl.exe が引数をまとめて外側のシェルに読ませ、$ や改行を壊すため（open_wsl_window と同じ理由）。"""
+    if platform.system() == "Windows":
+        wsl = shutil.which("wsl")
+        if wsl is None:
+            raise WatchError("wsl.exe が PATH にありません（runner wsl_venv）")
+        argv = [wsl, "--", "bash", "-s"]
+    else:
+        argv = ["bash", "-s"]
+    p = subprocess.run(argv, input=script.replace("\r", "").encode("utf-8"), capture_output=True, timeout=timeout)
+    out = (p.stdout or b"").decode("utf-8", "replace").replace("\r", "")
+    if p.returncode != 0:
+        raise WatchError(f"bash が失敗しました（終了コード {p.returncode}）:\n{(p.stderr or b'').decode('utf-8', 'replace').strip()[-2000:]}")
+    return out
+
+
+def bash_path(path):
+    """~ で始まるパスを bash で使える形（$HOME/...）にする。それ以外は引用する。"""
+    return '"$HOME"/' + shlex.quote(path[2:]) if path.startswith("~/") else shlex.quote(path)
+
+
+# WSL で学習プロセスを列挙する: 作業ディレクトリがリポジトリの中（job の .watch_jobs/ は除く）で、train*.py を動かしている python。
+# DataLoader の子プロセスも同じコマンドなので一緒に出る（止めるときは全部止めてよい）
+WSL_PS_SNIPPET = r"""
+import os, re, subprocess, sys
+root = os.path.realpath(sys.argv[1]); jobs = os.path.join(root, ".watch_jobs")
+pat = re.compile(r"train[0-9A-Za-z_]*\.py")
+def procs():
+    if os.path.isdir("/proc/self"):
+        for p in os.listdir("/proc"):
+            if not p.isdigit() or int(p) == os.getpid():
+                continue
+            try:
+                cmd = open("/proc/%s/cmdline" % p, "rb").read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+            except OSError:
+                continue
+            if "python" in cmd and pat.search(cmd):
+                try:
+                    yield p, cmd, os.readlink("/proc/%s/cwd" % p)
+                except OSError:
+                    pass
+    else:   # macOS（試験用）。/proc が無いので ps と lsof
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            pid, _, cmd = line.strip().partition(" ")
+            if not pid.isdigit() or int(pid) == os.getpid() or "python" not in cmd or not pat.search(cmd):
+                continue
+            r = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], capture_output=True, text=True).stdout
+            yield pid, cmd.strip(), next((x[1:] for x in r.splitlines() if x.startswith("n")), "")
+for pid, cmd, cwd in procs():
+    cwd = os.path.realpath(cwd) if cwd else ""
+    inside = lambda d: cwd == d or cwd.startswith(d + os.sep)
+    if inside(root) and not inside(jobs):
+        print(pid, cmd)
+"""
+
+
+def wsl_running(cfg):
+    out = host_bash(f"python3 - {shlex.quote(cfg['wsl_repo_dir'])} <<'WATCH_PY'\n{WSL_PS_SNIPPET}\nWATCH_PY\n")
+    return [line.split(" ", 1) for line in out.splitlines() if line.strip()]
+
+
+def wsl_kill(sig, pids):
+    host_bash(f"kill -{sig} {' '.join(str(int(p)) for p in pids)} 2>/dev/null; true\n")
+
+
+def wsl_outputs(cfg):
+    """(ホストから見た outputs/, 学習の環境から見た outputs/)"""
+    return (Path(cfg["repo_dir"]) / cfg["workdir"] / "outputs",
+            f"{cfg['wsl_repo_dir'].rstrip('/')}/{cfg['workdir'].strip('/')}/outputs")
+
+
+def wsl_current_run_dir(cfg):
+    """一番新しい run のディレクトリ（学習の環境から見たパス）。学習は同時に 1 つだけなので、動いているならこれ。"""
+    host, inner = wsl_outputs(cfg)
+    runs = sorted(d.name for d in host.iterdir() if d.is_dir() and (d / "config.json").is_file()) if host.is_dir() else []
+    return f"{inner}/{runs[-1]}" if runs else None
+
+
+def runner_ready(cfg):
+    """学習・job を動かせる状態か（docker = コンテナが動いている。wsl_venv = 常に動かせる）。"""
+    return True if is_wsl(cfg) else container_running(cfg)
+
+
+def yielders(cfgs, cfg):
+    """cfg のプロジェクトに GPU を譲るプロジェクト（yield_to が cfg の名前のもの）。"""
+    return [c for c in cfgs.values() if c.get("yield_to") == cfg["project"]]
+
+
+def stop_all(cfg):
+    """そのプロジェクトの学習プロセスを全部止める（runner wsl_venv だけ。学習は同時に 1 つだけ）。止めたプロセス数を返す。"""
+    procs = wsl_running(cfg)
+    if not procs:
+        return 0
+    wsl_kill("TERM", [p for p, _ in procs])
+    for _ in range(30):
+        time.sleep(1)
+        if not wsl_running(cfg):
+            return len(procs)
+    wsl_kill("KILL", [p for p, _ in wsl_running(cfg)])
+    time.sleep(3)
+    if wsl_running(cfg):
+        raise WatchError(f"{cfg['project']} の学習プロセスが止まりません: {wsl_running(cfg)}")
+    return len(procs)
 
 
 def docker_py(cfg, snippet, *args, timeout=120, stdin_text=None):
@@ -93,6 +241,9 @@ def container_running(cfg):
 # ---------------------------------------------------------------- 書き出し
 
 def export(cfg):
+    if is_wsl(cfg):   # log.csv を読む（ホストの python で。学習中かどうかだけ WSL に聞く）
+        host, inner = wsl_outputs(cfg)
+        return csv_exporter.export(cfg["machine"], host, inner, bool(wsl_running(cfg)), cfg["active_min"])
     if not container_running(cfg):
         return {"machine": cfg["machine"], "runs": [], "container": "stopped"}
     src = (HERE / "exporter.py").read_text(encoding="utf-8")
@@ -144,6 +295,10 @@ def write_status(repo, cfg, data):
 # ---------------------------------------------------------------- 停止・起動
 
 def running(cfg, run_dir=None):
+    if is_wsl(cfg):   # 学習は同時に 1 つだけ。run を指定されたら、それが一番新しい run のときだけ動いているとみなす
+        if run_dir and run_dir.rstrip("/") != wsl_current_run_dir(cfg):
+            return []
+        return wsl_running(cfg)
     if not container_running(cfg):
         return []
     args = [PurePosixPath(run_dir).name, str(PurePosixPath(run_dir).parent)] if run_dir else []
@@ -171,6 +326,8 @@ def stop(cfg, run_dir):
     """その run の学習プロセスを SIGTERM → 30 秒待って残れば SIGKILL。止めたプロセス数を返す。"""
     if not run_dir.startswith("/") or not re.fullmatch(r"[0-9A-Za-z_.\-]+", PurePosixPath(run_dir).name):
         raise WatchError(f"run ディレクトリが不正です: {run_dir}")
+    if is_wsl(cfg):
+        return stop_all(cfg) if running(cfg, run_dir) else 0
     procs = running(cfg, run_dir)
     if not procs:
         return 0
@@ -219,22 +376,48 @@ def open_wsl_window(cfg, name, script, maximize=False):
                      startupinfo=si)
 
 
+def make_room(cfg):
+    """cfg のプロジェクトに GPU を譲るプロジェクト（yield_to）の学習が動いていたら止める。止めたものを返す。"""
+    stopped = []
+    for c in yielders(load_cfgs(), cfg):
+        n = stop_all(c)
+        if n:
+            stopped.append(f"{c['project']}（{n} プロセス）")
+            post(c, "log", f"[{c['machine']}] {cfg['project']} の学習を起動するので、{c['project']} の学習を止めました（{cfg['project']} 優先）")
+    return stopped
+
+
 def launch(cfg, command):
     """学習を裏で起動する。Windows は新しいウィンドウ（start.sh が端末を要るため）、それ以外は nohup。
-    Windows のシェルは pc_config の launch_shell: wsl（研究者がふだん VS Code のターミナルで打つ `bash` = WSL と同じ）| git_bash。"""
+    Windows のシェルは pc_config の launch_shell: wsl（研究者がふだん VS Code のターミナルで打つ `bash` = WSL と同じ）| git_bash。
+    runner wsl_venv は python baseline/*.py を WSL の venv で、workdir（starter）から起動する。学習は同時に 1 つだけ。"""
     if not command:
         raise WatchError("launch に起動コマンドがありません（launch -- bash start.sh ...）")
-    if len(command) < 2 or command[0] != "bash" or not Path(command[1]).name.startswith("start"):
-        raise WatchError(f"launch できるのは bash start*.sh だけです: {shlex.join(command)}")
     repo = Path(cfg["repo_dir"])
-    line = shlex.join(command)
+    note = ""
+    if is_wsl(cfg):
+        if len(command) < 2 or command[0] not in ("python", "python3") or not command[1].startswith("baseline/"):
+            raise WatchError(f"{cfg['project']} で launch できるのは python baseline/*.py だけです: {shlex.join(command)}")
+        y = cfg["yield_to"]
+        if y and running(load_cfg(y)):
+            raise WatchError(f"{y} の学習が動いているので起動しません（{y} 優先。{y} が終わってから依頼し直す）")
+        if wsl_running(cfg):
+            raise WatchError(f"{cfg['project']} の学習がすでに動いています（{wsl_running(cfg)[0][1]}）。先に止める")
+        line = (f"cd {shlex.quote(cfg['wsl_repo_dir'].rstrip('/') + '/' + cfg['workdir'].strip('/'))} && "
+                f"source {bash_path(cfg['venv'].rstrip('/') + '/bin/activate')} && {shlex.join(command)}")
+    else:
+        if len(command) < 2 or command[0] != "bash" or not Path(command[1]).name.startswith("start"):
+            raise WatchError(f"launch できるのは bash start*.sh だけです: {shlex.join(command)}")
+        stopped = make_room(cfg)
+        note = f"（先に止めたもの: {', '.join(stopped)}）" if stopped else ""
+        line = shlex.join(command)
     if platform.system() == "Windows":
         shell = need(cfg, "launch_shell", str(PC_CONFIG))
         # 正常終了なら 30 秒後に閉じる（ウィンドウが溜まらないように）。失敗したときだけ残して原因を読めるようにする
         tail = (f"{line}; rc=$?; echo; echo '[watch] 終了コード' $rc; "
                 f"case $rc in 0|130|137|143) ;; *) echo '[watch] 失敗したので {FAIL_WINDOW_KEEP_S // 60} 分だけウィンドウを残します'; sleep {FAIL_WINDOW_KEEP_S};; esac; "   # 130/137/143 = 止められた（監視の stop・Ctrl-C）は閉じる
                 f"echo '[watch] 30 秒後に閉じます'; sleep 30; exit 0")
-        if shell == "wsl":
+        if shell == "wsl" or is_wsl(cfg):   # runner wsl_venv は launch_shell に関係なく WSL で動かす
             open_wsl_window(cfg, f"launch_{now_stamp()}", tail + "\n", maximize=True)
         elif shell == "git_bash":
             gb = Path(need(cfg, "git_bash", str(PC_CONFIG)))
@@ -244,14 +427,14 @@ def launch(cfg, command):
                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         else:
             raise WatchError(f"launch_shell は wsl | git_bash です: {shell!r}（{PC_CONFIG}）")
-        return f"新しいウィンドウ（{shell}）で起動: {line}"
+        return f"新しいウィンドウ（{shell}）で起動: {line}{note}"
     logdir = Path(cfg["data_dir"]) / ".local" / "launch"
     logdir.mkdir(parents=True, exist_ok=True)
     log = logdir / f"{now_stamp()}.log"
     with open(log, "ab") as f:
-        subprocess.Popen(["nohup", *command], cwd=str(repo), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    return f"裏で起動: {line}（ログ {log}）"
+        subprocess.Popen(["nohup", *(["bash", "-c", line] if is_wsl(cfg) else command)], cwd=str(repo), stdout=f,
+                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    return f"裏で起動: {line}（ログ {log}）{note}"
 
 
 # ---------------------------------------------------------------- job（学習と並べて走らせる解析・推論。kind job）
@@ -297,7 +480,7 @@ def job_root(cfg, rid):
 
 
 def start_job(repo, cfg, rid, fm):
-    if not container_running(cfg):
+    if not runner_ready(cfg):
         raise WatchError(f"コンテナ {cfg['container']} が動いていません（job はコンテナ内で走る）")
     src = Path(cfg["repo_dir"])
     root = job_root(cfg, rid)
@@ -315,14 +498,36 @@ def start_job(repo, cfg, rid, fm):
             if f.is_file() and f.suffix.lower() in (".sh", ".py", ".yaml", ".yml", ".json", ".txt", ".md"):
                 f.write_bytes(f.read_bytes().replace(b"\r\n", b"\n"))
     (root / "_out").mkdir()
-    cdir = f"/workspace/{JOBS_DIR}/{rid}"
-    inner = (f"cd {cdir} && export SPICA_JOB_OUT={cdir}/_out && ( {fm['command']} ) > _out/job.log 2>&1; "
-             f"echo $? > _out/exit_code.tmp && mv _out/exit_code.tmp _out/exit_code")
     kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS} if platform.system() == "Windows" \
         else {"start_new_session": True}
-    with open(root / "_out" / "docker_exec.log", "ab") as f:
-        subprocess.Popen(["docker", "exec", "-e", f"SPICA_MACHINE={cfg['machine']}", cfg["container"], "bash", "-c", inner],
-                         stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
+    if is_wsl(cfg):
+        # WSL の venv で走らせる。データは job の worktree に無い（.gitignore）ので、本体のリポジトリのデータを BRATS_DATA で指す。
+        # wsl.exe に bash -c の文字列を渡すと壊れるので、スクリプトをファイルに書いて渡す（open_wsl_window と同じ）
+        wrepo = cfg["wsl_repo_dir"].rstrip("/")
+        cdir = f"{wrepo}/{JOBS_DIR}/{rid}"
+        script = (f"cd {shlex.quote(cdir)} || exit 1\nsource {bash_path(cfg['venv'].rstrip('/') + '/bin/activate')}\n"
+                  f"export SPICA_JOB_OUT={shlex.quote(cdir + '/_out')} SPICA_MACHINE={shlex.quote(cfg['machine'])} "
+                  f"BRATS_DATA={shlex.quote(wrepo + '/' + cfg['data_rel'].strip('/'))}\n"
+                  f"( {fm['command']} ) > _out/job.log 2>&1\necho $? > _out/exit_code.tmp && mv _out/exit_code.tmp _out/exit_code\n")
+        (src / JOBS_DIR / "_win").mkdir(parents=True, exist_ok=True)
+        (src / JOBS_DIR / "_win" / f"jobrun_{rid}.sh").write_bytes(script.encode("utf-8"))
+        rel = f"{JOBS_DIR}/_win/jobrun_{rid}.sh"
+        if platform.system() == "Windows":
+            wsl = shutil.which("wsl")
+            if wsl is None:
+                raise WatchError("wsl.exe が PATH にありません（runner wsl_venv）")
+            argv = [wsl, "--cd", str(src), "--", "bash", rel]
+        else:
+            argv = ["bash", rel]
+        with open(root / "_out" / "docker_exec.log", "ab") as f:   # 名前は docker と同じにする（finish_job が送らないファイルとして扱う）
+            subprocess.Popen(argv, cwd=str(src), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
+    else:
+        cdir = f"/workspace/{JOBS_DIR}/{rid}"
+        inner = (f"cd {cdir} && export SPICA_JOB_OUT={cdir}/_out && ( {fm['command']} ) > _out/job.log 2>&1; "
+                 f"echo $? > _out/exit_code.tmp && mv _out/exit_code.tmp _out/exit_code")
+        with open(root / "_out" / "docker_exec.log", "ab") as f:
+            subprocess.Popen(["docker", "exec", "-e", f"SPICA_MACHINE={cfg['machine']}", cfg["container"], "bash", "-c", inner],
+                             stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
     jobs = repo.read_state("jobs")
     jobs[rid] = {"started": now_iso(), "commit": git(root, "rev-parse", "HEAD").stdout.strip(), "kind": "job",
                  "summary": fm.get("summary", ""), "command": fm["command"]}
@@ -333,7 +538,7 @@ def start_job(repo, cfg, rid, fm):
 
 def is_training_command(command):
     """job のコマンドが学習の起動か（学習の窓は最大化で開く）。"""
-    return any(k in (command or "") for k in ("run_train.py", "train_y.py", "train_u.py", "train_v.py"))
+    return any(k in (command or "") for k in ("run_train.py", "train_y.py", "train_u.py", "train_v.py", "baseline/train.py"))
 
 
 def open_job_window(cfg, rid, summary, command=""):
@@ -431,7 +636,7 @@ def check_jobs(repo, cfg):
         ec = job_root(cfg, rid) / "_out" / "exit_code"
         if ec.is_file():
             code = ec.read_text(encoding="utf-8").strip()
-        elif not container_running(cfg):
+        elif not runner_ready(cfg):
             code = "コンテナ停止"
         else:
             continue
@@ -448,7 +653,7 @@ def post(cfg, kind, text, files=None):
     if not cfg["discord"]:
         return False
     try:
-        discord_post(kind, text, files=files, mention=(kind == "call"))
+        discord_post(kind, text, files=files, mention=(kind == "call"), project=cfg["project"])
         return True
     except WatchError as e:
         print(f"[watch] Discord 投稿に失敗（Mac 側で中継される）: {e}", flush=True)
@@ -467,10 +672,14 @@ def respond(repo, cfg, rid, fm, body, result, summary):
 
 
 def codex(cfg, rid, req_text):
-    agent = f"{shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'pc_agent.py'))}"
-    prompt = (HERE / "codex_prompt.md").read_text(encoding="utf-8").replace("<pc_agent>", agent).replace("<学習リポジトリ>", cfg["repo_dir"])
-    ctx = (f"\n\n# この PC の情報\n- machine: {cfg['machine']}\n- 学習リポジトリ: {cfg['repo_dir']}\n"
-           f"- pc_agent: {sys.executable} {HERE / 'pc_agent.py'}\n- コンテナ: {cfg['container']}\n\n# 依頼（requests/{rid}.md）\n\n{req_text}\n")
+    spica = cfg["project"] == DEFAULT_PROJECT
+    agent = f"{shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'pc_agent.py'))}" + ("" if spica else f" --project {cfg['project']}")
+    pfile = HERE / ("codex_prompt.md" if spica else f"codex_prompt_{cfg['project']}.md")   # 手順書はプロジェクトごと
+    prompt = pfile.read_text(encoding="utf-8").replace("<pc_agent>", agent).replace("<学習リポジトリ>", cfg["repo_dir"])
+    where = (f"- 学習の環境: WSL の venv {cfg['venv']}（WSL から見たリポジトリ {cfg['wsl_repo_dir']}、起動する場所 {cfg['workdir']}）"
+             if is_wsl(cfg) else f"- コンテナ: {cfg['container']}")
+    ctx = (f"\n\n# この PC の情報\n- machine: {cfg['machine']}\n- プロジェクト: {cfg['project']}\n- 学習リポジトリ: {cfg['repo_dir']}\n"
+           f"- pc_agent: {agent}\n{where}\n\n# 依頼（requests/{rid}.md）\n\n{req_text}\n")
     out = Path(cfg["data_dir"]) / ".local" / "codex" / f"{rid}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [c.replace("{repo_dir}", cfg["repo_dir"]).replace("{out}", str(out)) for c in cfg["codex_cmd"]]
@@ -637,34 +846,68 @@ def self_reload_if_updated(started_mtime):
     sys.stdout.flush()
     os.execv(sys.executable, [sys.executable, str(me)] + sys.argv[1:])
 
-def loop(cfg):
-    repo = DataRepo(cfg["data_dir"], need(shared_config(), "data_branch", "watch/config.json"))
-    if cfg["discord"]:
-        discord_token()   # 投稿する設定ならトークンが無いと始めない
-    print(f"[watch] {cfg['machine']} のエージェントを開始（依頼の確認 {REQUEST_POLL_S} 秒ごと、数値の送信 {cfg['interval_s']} 秒ごと）", flush=True)
-    last_export = 0.0
+def enforce_yield(cfgs, states):
+    """yield_to のプロジェクト（例: subaru → spica）は、相手の学習が動き出したら自分の学習を止める（研究者の決定 2026-12-14: Spica 優先）。
+    相手（spica）への問い合わせは、自分の学習が動いているときだけ（docker exec を毎分増やさない）。"""
+    for name, cfg in cfgs.items():
+        y = cfg.get("yield_to")
+        if not y or not wsl_running(cfg) or not running(cfgs[y]):
+            continue
+        n = stop_all(cfg)
+        repo = states[name]["repo"]
+        rid = f"{now_stamp()}-{cfg['machine']}-yield-{y}"
+        respond(repo, cfg, rid, {"kind": "autostop", "run": ""},
+                f"{y} の学習が動き出したので、{name} の学習を止めました（{y} 優先。{n} プロセス）。{y} が終わってから回し直してください。",
+                "ok", f"⏸ {y} の学習が始まったので {name} の学習を止めました（{n} プロセス）")
+        repo.commit_push(f"watch: {cfg['machine']} yield to {y}")
+
+
+def loop_once(cfg, st):
+    """1 つのプロジェクトの 1 周分（数値の書き出し・NaN の即停止・依頼・job）。"""
+    repo = st["repo"]
+    repo.pull()
+    if time.time() - st["last_export"] >= cfg["interval_s"]:
+        st["last_export"] = time.time()   # 書き出しが失敗しても毎分やり直さない
+        data = export(cfg)
+        changed = write_status(repo, cfg, data)
+        job_progress(repo, cfg)
+        repo.commit_push(f"watch: {cfg['machine']} status ({len(changed)} run)")
+        hard_stops(repo, cfg, data)
+        repo.commit_push(f"watch: {cfg['machine']} autostop")
+    n_resp = len(list((repo.path / "responses").glob("*.md")))
+    handle_requests(repo, cfg)
+    check_jobs(repo, cfg)
+    return len(list((repo.path / "responses").glob("*.md"))) != n_resp
+
+
+def loop(cfgs):
+    states = {}
+    for name, cfg in cfgs.items():
+        states[name] = {"repo": DataRepo(cfg["data_dir"], need(shared_config(name), "data_branch", config_path(name).name)),
+                        "last_export": 0.0}
+        if cfg["discord"]:
+            discord_token()   # 投稿する設定ならトークンが無いと始めない
+        print(f"[watch] {cfg['machine']} のエージェントを開始: {name}（runner {cfg['runner']}、依頼の確認 {REQUEST_POLL_S} 秒ごと、"
+              f"数値の送信 {cfg['interval_s']} 秒ごと）", flush=True)
     last_audit = time.time()
     started_mtime = Path(__file__).resolve().stat().st_mtime
+    first = next(iter(cfgs.values()))   # ウィンドウの監査は PC で 1 回（launch_shell は全プロジェクト共通）
     while True:
         try:
             self_reload_if_updated(started_mtime)
-            repo.pull()
-            if time.time() - last_export >= cfg["interval_s"]:
-                last_export = time.time()   # 書き出しが失敗しても毎分やり直さない
-                data = export(cfg)
-                changed = write_status(repo, cfg, data)
-                job_progress(repo, cfg)
-                repo.commit_push(f"watch: {cfg['machine']} status ({len(changed)} run)")
-                hard_stops(repo, cfg, data)
-                repo.commit_push(f"watch: {cfg['machine']} autostop")
-            n_resp = len(list((repo.path / "responses").glob("*.md")))
-            handle_requests(repo, cfg)
-            check_jobs(repo, cfg)
-            if len(list((repo.path / "responses").glob("*.md"))) != n_resp:
-                last_audit = 0.0   # 依頼や job が 1 つ片付いた直後は、すぐに 1 回監査する（残った窓を次の 5 分まで待たせない）
+        except Exception:
+            print(f"[watch] {now_iso()} 再読み込みの確認でエラー（続行）:\n{traceback.format_exc()}", flush=True)
+        for name, cfg in cfgs.items():   # プロジェクトごとに分けて回す。片方のエラーでもう片方を止めない
+            try:
+                if loop_once(cfg, states[name]):
+                    last_audit = 0.0   # 依頼や job が 1 つ片付いた直後は、すぐに 1 回監査する（残った窓を次の 5 分まで待たせない）
+            except Exception:
+                print(f"[watch] {now_iso()} {name} のループでエラー（続行）:\n{traceback.format_exc()}", flush=True)
+        try:
+            enforce_yield(cfgs, states)
             if time.time() - last_audit >= WINDOW_AUDIT_S:
                 last_audit = time.time()
-                audit_windows(cfg)
+                audit_windows(first)
         except Exception:
             print(f"[watch] {now_iso()} ループでエラー（続行）:\n{traceback.format_exc()}", flush=True)
         time.sleep(REQUEST_POLL_S)
@@ -672,6 +915,8 @@ def loop(cfg):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--project", default=DEFAULT_PROJECT,
+                    help=f"対象のプロジェクト（付けなければ {DEFAULT_PROJECT}。loop は全部のプロジェクトを回すので使わない）")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("loop")
     sub.add_parser("export")
@@ -679,18 +924,19 @@ def main():
     sub.add_parser("audit")   # 表示ウィンドウの監査を 1 回だけかける（溜まった窓を今すぐ閉じる）
     sub.add_parser("jobs")
     s = sub.add_parser("stop")
-    s.add_argument("run", help="run 名（status から一意に決まるとき）か、コンテナ内の run ディレクトリ")
+    s.add_argument("run", help="run 名（status から一意に決まるとき）か、コンテナ内（wsl_venv は WSL から見た）run ディレクトリ")
     s = sub.add_parser("launch")
     s.add_argument("command", nargs=argparse.REMAINDER)
     a = ap.parse_args()
     try:
-        cfg = load_cfg()
         if a.cmd == "loop":
-            loop(cfg)
-        elif a.cmd == "export":
+            loop(load_cfgs())
+            return
+        cfg = load_cfg(a.project)
+        if a.cmd == "export":
             print(json.dumps(export(cfg), ensure_ascii=False, indent=1)[:20000])
         elif a.cmd == "jobs":
-            repo = DataRepo(cfg["data_dir"], need(shared_config(), "data_branch", "watch/config.json"))
+            repo = DataRepo(cfg["data_dir"], need(shared_config(a.project), "data_branch", config_path(a.project).name))
             for rid, info in repo.read_state("jobs").items():
                 print(rid, info["started"], info["command"])
         elif a.cmd == "audit":
