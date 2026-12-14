@@ -212,7 +212,7 @@ CHAT_KINDS = {"chat": "#watch-chat", "ideas": "#watch-ideas"}   # 研究者と�
 
 def chat_config(kind="chat"):
     d = need(shared_config(), "discord", str(config_path(PROJECT)))
-    return {"kind": kind, "name": CHAT_KINDS[kind],
+    return {"kind": kind, "name": "#" + d[f"{kind}_channel_name"] if d.get(f"{kind}_channel_name") else CHAT_KINDS[kind],
             "channel": need(d, f"{kind}_channel_id", f"{config_path(PROJECT)} の discord（mac.py setup-chat / setup-ideas で作る）"),
             "user": need(d, "call_user_id", f"{config_path(PROJECT)} の discord")}
 
@@ -423,14 +423,18 @@ def main():
     global PROJECT
     ap = argparse.ArgumentParser()
     ap.add_argument("--project", default=DEFAULT_PROJECT, help=f"対象のプロジェクト（付けなければ {DEFAULT_PROJECT}）")
+    # サブコマンドの後ろにも書ける（mac.py wait --project subaru ...）。Stop フック（watch_stop_guard.py）は
+    # コマンド行の「mac.py wait」で監視中かを見るので、skill はこの順で書く
+    pp = argparse.ArgumentParser(add_help=False)
+    pp.add_argument("--project", default=argparse.SUPPRESS)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("setup")
-    s = sub.add_parser("wait")
+    sub.add_parser("setup", parents=[pp])
+    s = sub.add_parser("wait", parents=[pp])
     s.add_argument("--timeout", type=int, required=True)
     s.add_argument("--poll", type=int, default=60)
-    sub.add_parser("sync")
-    sub.add_parser("status")
-    s = sub.add_parser("request")
+    sub.add_parser("sync", parents=[pp])
+    sub.add_parser("status", parents=[pp])
+    s = sub.add_parser("request", parents=[pp])
     s.add_argument("--machine", required=True)
     s.add_argument("--kind", required=True, choices=KINDS)
     s.add_argument("--summary", required=True, help="Discord に載せる一行")
@@ -445,23 +449,23 @@ def main():
     s.add_argument("--body_file")
     s.add_argument("--note_file", help="改良内容の md（notes/ に保存し Discord に添付）")
     for k in ("log", "call"):
-        s = sub.add_parser(k)
+        s = sub.add_parser(k, parents=[pp])
         s.add_argument("text")
         s.add_argument("--file", action="append", default=[])
-    sub.add_parser("setup-chat")
-    sub.add_parser("chat-inbox")
-    sub.add_parser("ideas-inbox")
-    sub.add_parser("setup-ideas")
-    s = sub.add_parser("ideas")
+    sub.add_parser("setup-chat", parents=[pp])
+    sub.add_parser("chat-inbox", parents=[pp])
+    sub.add_parser("ideas-inbox", parents=[pp])
+    sub.add_parser("setup-ideas", parents=[pp])
+    s = sub.add_parser("ideas", parents=[pp])
     s.add_argument("text", nargs="?", default="")
     s.add_argument("--file", action="append", default=[])
-    s = sub.add_parser("chat")
+    s = sub.add_parser("chat", parents=[pp])
     s.add_argument("text")
     s.add_argument("--file", action="append", default=[])
-    s = sub.add_parser("fetch-blobs")
+    s = sub.add_parser("fetch-blobs", parents=[pp])
     s.add_argument("rid")
     s.add_argument("--to", required=True)
-    sub.add_parser("install-skill")
+    sub.add_parser("install-skill", parents=[pp])
     a = ap.parse_args()
     try:
         config_path(a.project)   # 名前の確認
