@@ -156,6 +156,10 @@ def status(r=None):
     for b in beats:
         j = json.loads(b.read_text(encoding="utf-8"))
         print(f"[{b.parent.name}] エージェント最終応答 {j['at']}、コンテナ {j['container']}、active {j['active_runs']}")
+    for f in sorted((r.path / "status").glob("*/_codex/now.json")):   # PC の Codex が依頼を処理している途中（終わると消える）
+        j = json.loads(f.read_text(encoding="utf-8"))
+        print(f"[{f.parent.parent.name}] Codex が作業中: {j['rid']}（{j['elapsed_s'] // 60} 分経過、上限 {j['timeout_s'] // 60} 分、最終更新 {j['at']}）: {j['summary']}\n    "
+              + "\n    ".join(j["log_tail"][-8:]))
     for f in files:
         if f.name == "_jobs.json":
             for rid, j in json.loads(f.read_text(encoding="utf-8"))["jobs"].items():
@@ -195,7 +199,7 @@ def sync():
         if fm.get("discord_call_posted") != "true" and f"{fm['id']}:call" not in relayed:
             discord_post("call", head_line + "（判断が必要）", mention=True)
             relayed.add(f"{fm['id']}:call")
-    stat = [n for n in changed if n.startswith("status/") and not n.endswith(("_agent.json", "_jobs.json"))]
+    stat = [n for n in changed if n.startswith("status/") and not n.endswith(("_agent.json", "_jobs.json", "_codex/now.json"))]
     if stat:
         print("\n## 更新された status")
         for n in sorted(stat):

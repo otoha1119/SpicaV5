@@ -37,6 +37,9 @@ PC_CONFIG = HERE / "pc_config.json"
 REQUEST_POLL_S = 60   # 依頼の確認間隔（git の pull だけなので軽い）。数値の書き出しは pc_config の interval_s ごと
 FAIL_WINDOW_KEEP_S = 60     # 失敗した起動 / job の表示ウィンドウを残す時間。失敗の中身は応答（responses/）と run / job のログに残るので、窓は 1 分で閉じる（研究者の指示 2026-11-11: 溜めない・最小化で残さない・必ず閉じる。旧 30 分）
 WINDOW_AUDIT_S = 300        # pc_agent が自分の開いたウィンドウを監査する間隔。仕事が終わった残骸を閉じる（旧 30 分。依頼・job の処理の直後にも 1 回かける）
+CODEX_POLL_S = 5            # Codex の終了を確かめる間隔
+CODEX_PROGRESS_S = 60       # Codex の作業中、途中経過（status/<machine>/_codex/now.json）を push する間隔
+CODEX_DISCORD_S = 300       # Codex の作業中、Discord の #log に「作業中（N 分経過）」を書く間隔
 WINDOW_MARK = "SPICA_WATCH_WIN=1"   # pc_agent が開いた bash の環境変数の印（監査はこの印のある bash だけを対象にする。研究者の端末は触らない）
 KEYS = ["machine", "repo_dir", "data_dir", "container", "interval_s", "active_min", "codex_cmd", "codex_timeout_s",
         "discord", "launch_shell", "git_bash"]
@@ -276,7 +279,7 @@ def write_status(repo, cfg, data):
         changed.append(label)
     seen = {status_label(r) for r in data["runs"]}
     for f in d.glob("*.json"):   # exporter に出なくなった run（コンテナ停止・30 分以上更新なし）は停止扱いにする
-        if f.name == "_agent.json" or f.stem in seen:
+        if f.name.startswith("_") or f.stem in seen:   # _agent.json / _jobs.json / _codex.json は run ではない
             continue
         old = json.loads(f.read_text(encoding="utf-8"))
         if old.get("alive"):
@@ -312,7 +315,7 @@ def resolve_run(repo_path, cfg, run):
         return run
     hits = []
     for f in (Path(repo_path) / "status" / cfg["machine"]).glob("*.json"):
-        if f.name == "_agent.json":
+        if f.name.startswith("_"):
             continue
         s = json.loads(f.read_text(encoding="utf-8"))
         if run in (s.get("run"), PurePosixPath(s.get("run_dir", "")).name, f.stem):
@@ -671,7 +674,7 @@ def respond(repo, cfg, rid, fm, body, result, summary):
                "discord_call_posted": "true" if call_ok else "false"}, body)
 
 
-def codex(cfg, rid, req_text):
+def codex(cfg, rid, req_text, repo=None, summary=""):
     spica = cfg["project"] == DEFAULT_PROJECT
     agent = f"{shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'pc_agent.py'))}" + ("" if spica else f" --project {cfg['project']}")
     pfile = HERE / ("codex_prompt.md" if spica else f"codex_prompt_{cfg['project']}.md")   # 手順書はプロジェクトごと
@@ -687,16 +690,80 @@ def codex(cfg, rid, req_text):
     if exe is None:
         raise WatchError(f"{cmd[0]} が PATH にありません（pc_config.json の codex_cmd を確認）")
     cmd[0] = exe
-    try:
-        p = subprocess.run(cmd, input=prompt + ctx, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=cfg["codex_timeout_s"])
-    except subprocess.TimeoutExpired:
-        return "failed", f"Codex が {cfg['codex_timeout_s']} 秒で終わりませんでした（{rid}）", ""
+    log = out.with_suffix(".log")   # Codex の標準出力・標準エラー（作業の様子）。途中経過はここの末尾を送る
+    t0 = time.time()
+    with open(log, "wb") as lf:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=lf, stderr=subprocess.STDOUT)
+        try:
+            p.stdin.write((prompt + ctx).encode("utf-8"))
+            p.stdin.close()
+        except OSError:
+            pass   # すぐ終わった（起動の失敗）。終了コードで分かる
+        last_push = last_post = t0
+        if repo is not None:
+            codex_progress(repo, cfg, rid, summary, t0, log)
+        while p.poll() is None:
+            time.sleep(CODEX_POLL_S)
+            now = time.time()
+            if now - t0 > cfg["codex_timeout_s"]:
+                p.kill()
+                p.wait()
+                codex_progress_clear(repo, cfg)
+                return "failed", f"Codex が {cfg['codex_timeout_s']} 秒で終わりませんでした（{rid}）", "```\n" + "\n".join(log_tail(log, 40)) + "\n```"
+            if repo is not None and now - last_push >= CODEX_PROGRESS_S:
+                last_push = now
+                codex_progress(repo, cfg, rid, summary, t0, log)
+            if now - last_post >= CODEX_DISCORD_S:
+                last_post = now
+                post(cfg, "log", f"[{cfg['machine']}] 作業中（{int((now - t0) // 60)} 分経過）: {summary or rid}")
+    codex_progress_clear(repo, cfg)
     msg = out.read_text(encoding="utf-8") if out.is_file() else ""
     if p.returncode != 0 or not msg.strip():
-        return "failed", f"Codex が失敗しました（終了コード {p.returncode}）", (msg + "\n\n```\n" + p.stderr[-3000:] + "\n```")
+        return "failed", f"Codex が失敗しました（終了コード {p.returncode}）", (msg + "\n\n```\n" + "\n".join(log_tail(log, 40))[-3000:] + "\n```")
     m = RESULT_RE.search(msg)
     return (m.group(1) if m else "failed"), one_line(msg) or "（要約なし）", msg
+
+
+SECRET_RE = re.compile(r"KGAT_[0-9A-Za-z]+|gh[pousr]_[0-9A-Za-z]{20,}|[A-Za-z0-9_\-]{24}\.[A-Za-z0-9_\-]{6}\.[A-Za-z0-9_\-]{27,}")   # Kaggle・GitHub・Discord のトークンの形
+
+
+def log_tail(log, n):
+    """ログの末尾 n 行（空行を除く。1 行 300 字まで。トークンの形の文字列は伏せる）。"""
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 60000))
+            text = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    lines = [x.rstrip() for x in text.replace("\r", "\n").splitlines() if x.strip()]
+    return [SECRET_RE.sub("<伏せた>", x)[:300] for x in lines[-n:]]
+
+
+def codex_progress(repo, cfg, rid, summary, t0, log):
+    """Codex が作業している間、（置き場は status/<machine>/ の 1 つ下。古い mac.py は status/*/*.json を全部 run として読むため）
+    status/<machine>/_codex/now.json に経過時間とログの末尾を書いて push する（Mac の `mac.py status` に出る）。
+    Codex の作業中は pc_agent の loop が止まるので、これが無いと Mac からは動いているのか止まっているのか分からない（2026-12-14、研究者の指示）。
+    失敗しても Codex の作業は止めない。"""
+    try:
+        f = repo.path / "status" / cfg["machine"] / "_codex" / "now.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"rid": rid, "summary": summary, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t0)),
+                                 "at": now_iso(), "elapsed_s": int(time.time() - t0), "timeout_s": cfg["codex_timeout_s"],
+                                 "log_tail": log_tail(log, 15)}, ensure_ascii=False, indent=1), encoding="utf-8")
+        repo.commit_push(f"watch: {cfg['machine']} 作業中 {rid}")
+    except Exception as e:
+        print(f"[watch] 途中経過の送信に失敗（続行）: {one_line(str(e))}", flush=True)
+
+
+def codex_progress_clear(repo, cfg):
+    """作業が終わったら _codex/now.json を消す（応答の commit と一緒に push される）。"""
+    if repo is None:
+        return
+    try:
+        (repo.path / "status" / cfg["machine"] / "_codex" / "now.json").unlink()
+    except OSError:
+        pass
 
 
 def handle_requests(repo, cfg):
@@ -717,6 +784,7 @@ def handle_requests(repo, cfg):
             print(f"[watch] job {rid} は起動済みだったので引き取ります（中断扱いにしない）", flush=True)
             continue
         if rid in started:   # 処理中に落ちた。やり直さず失敗として返す（二重起動を避ける）
+            codex_progress_clear(repo, cfg)   # 途中経過の表示が残っていれば消す
             respond(repo, cfg, rid, fm, "エージェントが処理中に再起動しました。状態を確認してから依頼し直してください。", "failed",
                     f"{rid} は処理中にエージェントが再起動したため中断扱い")
             repo.commit_push(f"watch: {cfg['machine']} response {rid}")
@@ -733,7 +801,8 @@ def handle_requests(repo, cfg):
                 n = stop(cfg, resolve_run(repo.path, cfg, need(fm, "run", f.name)))
                 result, summary, detail = "ok", (f"{fm['run']} を止めました（{n} プロセス）" if n else f"{fm['run']} は動いていませんでした"), body
             else:
-                result, summary, detail = codex(cfg, rid, f.read_text(encoding="utf-8"))
+                post(cfg, "log", f"[{cfg['machine']}] 依頼を受け取りました。Codex が作業を始めます: {fm.get('summary', rid)}")
+                result, summary, detail = codex(cfg, rid, f.read_text(encoding="utf-8"), repo, fm.get("summary", ""))
         except Exception as e:   # 依頼 1 件の失敗でループを止めない
             result, summary, detail = "failed", f"{rid} の処理でエラー: {one_line(str(e))}", traceback.format_exc()
         respond(repo, cfg, rid, fm, detail, result, summary)
