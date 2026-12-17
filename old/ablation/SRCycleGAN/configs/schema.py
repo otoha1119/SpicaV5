@@ -95,6 +95,7 @@ MACHINE = {
     "eid_dir":                 Key(str, "--eid_dir",                 "A = 実 EID512（ImageCAS、EID_v5。Stage 1 の x 側と同じディレクトリ）。<case>/<slice>.png、1ch uint16"),
     "pcd1024_dir":             Key(str, "--pcd1024_dir",             "B = PCD1024（PCD512_v2 と同一スキャンの 1024 再構成。Stage 2 の教師と同じディレクトリ）"),
     "ablation_checkpoints_dir": Key(str, "--ablation_checkpoints_dir", "アブレーションの run の保存先ルート。この下に <ablation 名>/<run>/（util/run_paths.py）。2026-10-27"),
+    "ablation_runs_checkpoints_dir": Key(str, None, "直下の ablation/<名前>/（start_ablation.sh、2026-12-18〜）の run の置き場。旧コードは使わない（宣言だけ）"),
     "ablation_tb_port":        Key(int, None,                        "アブレーション用の TensorBoard のポート（Stage 1 の tb_port、Stage 2 の stage2_tb_port とは別。compose が 3 本とも公開する）。2026-10-27"),
 }
 

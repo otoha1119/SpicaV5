@@ -1,15 +1,22 @@
 """[SpicaV5] 上流の util/visualizer.py（visdom + HTML、8bit の RGB 画像用）の代わり。train.py から呼ばれるメソッド名は上流と同じにしてある。
 
 出すもの（<checkpoints_dir>/<name>/ の下）:
-  tb/            TensorBoard（損失・学習率のスカラー、patch の絵、epoch 末のプレビュー）
+  tb/            TensorBoard
+                   loss/*              損失 12 個（print_freq ごと）
+                   lr、perf/img_per_sec、perf/epoch、perf/epoch_sec
+                   patch/*             学習中の patch（real_A, fake_B, rec_A, real_B, fake_A, rec_B。display_freq ごと）
+                   preview/panel       epoch 末: 入力 EID（最近傍で 2 倍）| G1 の出力 | 見比べ用の PCD1024 を横に並べ、1/2 に縮めた絵
+                   preview/crop        同じ 3 枚の中央 256×256（等倍。鋭さとノイズの粒を見る）
+                   preview/fake_B      G1 の出力だけ（等倍）
   loss_log.txt   上流と同じ書式の損失の行
-  preview/       epoch 末に opt.preview_eid を 1 枚丸ごと G1 に通した 16bit PNG（epoch_NNN.png）と、入力・見比べ用の PCD
+  preview/       epoch 末に opt.preview_eid を 1 枚丸ごと G1 に通した 16bit PNG（epoch_NNN.png）と、入力 00_eid.png・見比べ用 01_pcd.png
 """
 import os
 import subprocess
 import time
 
 import torch
+import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 from torchvision.utils import make_grid
 
@@ -26,6 +33,7 @@ class Visualizer():
             log_file.write('================ Training Loss (%s) ================\n' % time.strftime('%c'))
         self.preview_dir = os.path.join(self.run_dir, 'preview')
         self.preview_in = None
+        self.echo = print   # 進捗バーを使うときは train.py が bar.write に差し替える
         if opt.tb_port > 0:  # この run だけを映す TensorBoard。学習が終わっても残る（止めるのは start_ablation.sh）
             log = open(os.path.join(self.run_dir, 'tensorboard.log'), 'w')
             subprocess.Popen(['tensorboard', '--logdir', os.path.join(self.run_dir, 'tb'), '--port', str(opt.tb_port), '--bind_all'],
@@ -44,10 +52,16 @@ class Visualizer():
             grid = make_grid(self._show(image.detach()).cpu(), nrow=image.shape[0], padding=2)
             self.writer.add_image('patch/' + label, grid, total_iters)
 
-    def plot_current_losses(self, total_iters, losses, lr):
+    def plot_current_losses(self, total_iters, losses, lr, img_per_sec, epoch):
         for k, v in losses.items():
             self.writer.add_scalar('loss/' + k, v, total_iters)
         self.writer.add_scalar('lr', lr, total_iters)
+        self.writer.add_scalar('perf/img_per_sec', img_per_sec, total_iters)
+        self.writer.add_scalar('perf/epoch', epoch, total_iters)
+
+    def end_of_epoch(self, epoch, total_iters, seconds):
+        self.writer.add_scalar('perf/epoch_sec', seconds, total_iters)
+        self.writer.flush()
 
     # losses: same format as |losses| of plot_current_losses
     def print_current_losses(self, epoch, iters, losses, t_comp, t_data):
@@ -64,7 +78,7 @@ class Visualizer():
         for k, v in losses.items():
             message += '%s: %.3f ' % (k, v)
 
-        print(message)  # print the message
+        self.echo(message)  # print the message
         with open(self.log_name, 'a') as log_file:
             log_file.write('%s\n' % message)  # save the message
 
@@ -78,8 +92,7 @@ class Visualizer():
             write_png(os.path.join(self.preview_dir, '00_eid.png'), stored)
             pcd = read_stored(os.path.join(opt.pcd1024_dir, opt.preview_pcd))
             write_png(os.path.join(self.preview_dir, '01_pcd.png'), pcd)
-            self.writer.add_image('preview/00_eid', self._show(self.preview_in[0]).cpu(), 0)
-            self.writer.add_image('preview/01_pcd', self._show(torch.from_numpy(normalize(pcd, opt))[None]), 0)
+            self.preview_pcd = torch.from_numpy(normalize(pcd, opt))[None, None].to(model.device)
         was_training = net.training
         saved = {k: v.clone() for k, v in net.state_dict().items() if 'running_' in k or 'num_batches_tracked' in k}
         if opt.preview_eval:
@@ -89,3 +102,10 @@ class Visualizer():
         net.load_state_dict(saved, strict=False)  # preview_eval: false のとき、BN の移動平均がプレビューの 1 枚で動くのを戻す
         write_png(os.path.join(self.preview_dir, 'epoch_%03d.png' % epoch), denormalize(out[0, 0].cpu().numpy(), opt))
         self.writer.add_image('preview/fake_B', self._show(out[0]).cpu(), epoch)
+        up = F.interpolate(self.preview_in, scale_factor=2 ** opt.sampling_times, mode='nearest')   # 入力を f↑ と同じ最近傍で拡大
+        cols = [up, out] + ([self.preview_pcd] if self.preview_pcd.shape == out.shape else [])
+        panel = torch.cat([self._show(c) for c in cols], dim=3)
+        self.writer.add_image('preview/panel', F.avg_pool2d(panel, 2)[0].cpu(), epoch)
+        h, w = out.shape[2:]
+        crop = torch.cat([self._show(c[:, :, h // 2 - 128:h // 2 + 128, w // 2 - 128:w // 2 + 128]) for c in cols], dim=3)
+        self.writer.add_image('preview/crop', crop[0].cpu(), epoch)

@@ -26,13 +26,13 @@ if [ "$ALLOW_CONCURRENT" = 0 ]; then
   done
 fi
 
-IFS=$'\t' read -r EID_DIR PCD1024_DIR NUM_THREADS GPU_GEN < <(python - "$MACHINE" <<'PYEOF'
+IFS=$'\t' read -r EID_DIR PCD1024_DIR NUM_THREADS GPU_GEN RUNS_ROOT < <(python - "$MACHINE" <<'PYEOF'
 import sys, yaml
 name = sys.argv[1]
 m = yaml.safe_load(open("../../configs/machines.yaml", encoding="utf-8"))
 if name not in m:
     sys.exit(f"[train.sh] configs/machines.yaml にエントリ '{name}' がありません。候補: {list(m)}")
-keys = ("eid_dir", "pcd1024_dir", "num_threads", "gpu_gen")
+keys = ("eid_dir", "pcd1024_dir", "num_threads", "gpu_gen", "ablation_runs_checkpoints_dir")
 missing = [k for k in keys if k not in m[name]]
 if missing:
     sys.exit(f"[train.sh] machines.yaml の '{name}' にキーがありません: {missing}")
@@ -41,7 +41,7 @@ PYEOF
 )
 if [ "$GPU_GEN" = 0 ]; then GPU_IDS="-1"; else GPU_IDS="0"; fi   # gpu_gen 0 = CPU
 
-MACHINE_ARGS=(--eid_dir "$EID_DIR" --pcd1024_dir "$PCD1024_DIR" --num_threads "$NUM_THREADS" --gpu_ids "$GPU_IDS" --tb_port "${SPICA_TB_PORT:-0}")
+MACHINE_ARGS=(--checkpoints_dir "$RUNS_ROOT/SRCycleGAN" --eid_dir "$EID_DIR" --pcd1024_dir "$PCD1024_DIR" --num_threads "$NUM_THREADS" --gpu_ids "$GPU_IDS" --tb_port "${SPICA_TB_PORT:-0}")
 if [ -n "${SPICA_RESUME:-}" ]; then
   python train.py --config configs/train.yaml --name "$SPICA_RESUME" --continue_train true --epoch "${SPICA_RESUME_TAG:-latest}" "${MACHINE_ARGS[@]}" ${ARGS[@]+"${ARGS[@]}"}
 else

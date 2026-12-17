@@ -45,6 +45,7 @@ class TrainOptions(BaseOptions):
         parser.add_argument('--preview_eval', type=str2bool, default=True, help='[SpicaV5] プレビューのとき G を eval モードにする（test の --eval と同じ意味）')
         parser.add_argument('--display_hu_min', type=float, default=-1400., help='[SpicaV5] TensorBoard の 8bit 表示の下端（HU）')
         parser.add_argument('--display_hu_max', type=float, default=3000., help='[SpicaV5] TensorBoard の 8bit 表示の上端（HU）')
+        parser.add_argument('--tqdm', type=str2bool, default=True, help='[SpicaV5] ターミナルに進捗バー（全 epoch の枚数、残り時間、枚/秒、直近の損失）を出す')
         parser.add_argument('--tb_port', type=int, default=0, help='[SpicaV5] この run の TensorBoard を立てるポート。0 = 立てない。train.sh が machines.yaml の ablation_tb_port を渡す')
 
         self.isTrain = True

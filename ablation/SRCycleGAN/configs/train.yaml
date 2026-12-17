@@ -1,6 +1,6 @@
 # ablation/SRCycleGAN/configs/train.yaml — SR-CycleGAN の学習の設定。宣言は options/{base,train}_options.py と models/medical_cycle_gan_model.py。
 # ここに無いキー・未知のキー・型違いは起動時にエラー（既定値は無い）。コマンドの --flag が最優先。実効値は <run>/launch.yaml に残る。
-# 書いていないキー（name / eid_dir / pcd1024_dir / num_threads / gpu_ids / tb_port）は train.sh が machines.yaml と起動時刻から渡す。
+# 書いていないキー（name / checkpoints_dir / eid_dir / pcd1024_dir / num_threads / gpu_ids / tb_port）は train.sh が machines.yaml と起動時刻から渡す。
 #
 # 値の出どころ（詳しくは UPSTREAM.md と docs/reference/value_ledger.md の ABL-SR-*）:
 #   [論文]   Zheng et al., J Med Imaging 9(2) 024003 (2022)。2026-12-18 に PMC8983071 の本文で確認
@@ -72,7 +72,8 @@ hu_min: -1400.0               # [適合] 正規化の窓（主系統と同じ）
 hu_max: 4096.0
 
 # ---- 保存と表示（計算には関わらない）----
-checkpoints_dir: /workspace/runs/ablation/SRCycleGAN   # この下に <run>/（コンテナ内のパス。runs/ は git 管理外）
+# 置き場（checkpoints_dir）は train.sh が machines.yaml の ablation_runs_checkpoints_dir/SRCycleGAN を渡す（この下に <run>/）
+tqdm: true                    # ターミナルに進捗バー（全 epoch の枚数、残り時間、枚/秒、直近の損失）
 phase: train
 continue_train: false
 epoch: latest                 # 再開のときに読む重み（latest か epoch 番号）
@@ -81,7 +82,7 @@ load_iter: 0
 save_latest_freq: 5000        # patch 数（上流と同じ）。<run>/latest_* を上書き
 save_epoch_freq: 5            # 5 epoch ごとに <epoch>_net_*.pth を残す（1 回 約 70 MB）。上流は 1
 save_by_iter: false
-print_freq: 100               # patch 数
+print_freq: 800               # patch 数。損失の行・TensorBoard のスカラー・進捗バーの損失の更新（上流は 100）
 display_freq: 2000            # patch 数。TensorBoard に patch の絵
 verbose: false
 preview_eid: EID-049/EID-049-079.png   # epoch 末に 1 枚丸ごと超解像して保存（test 側の症例 = 学習に使わない）

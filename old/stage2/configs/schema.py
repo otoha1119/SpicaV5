@@ -103,6 +103,7 @@ MACHINE = {
     "eid1024_dir":           Key(str, None,                      "実 EID の 1024（Stage 1 の task: sr が使う）。Stage 2 は使わない（machines.yaml は Stage 共通なので宣言だけ。2026-10-12）"),
     "stage2_checkpoints_dir": Key(str, "--stage2_checkpoints_dir", "Stage 2 の run（yyyy_mmdd_HHMM）の保存先ルート。レイアウトは stage2/util/run_paths.py"),
     "ablation_checkpoints_dir": Key(str, None,                "アブレーション（ablation/<名前>/、start_ablation.sh）の保存先ルート。Stage 2 は使わない（宣言だけ。2026-10-27）"),
+    "ablation_runs_checkpoints_dir": Key(str, None, "直下の ablation/<名前>/（start_ablation.sh、2026-12-18〜）の run の置き場。旧コードは使わない（宣言だけ）"),
     "ablation_tb_port":      Key(int, None,                      "アブレーションの TensorBoard のポート。Stage 2 は使わない（宣言だけ）"),
 }
 

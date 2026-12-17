@@ -7,7 +7,7 @@
 # ■ 引数
 #   bash start_ablation.sh [マシン名] <アブレーション名> [infer|build|shell|down|tb] [resume <run> [latest|<epoch>]] [--flag value ...]
 #   ・--flag より前の単語を読む。順不同。ablation/ 直下にそのディレクトリ（train.sh 入り）があれば「アブレーション名」、無ければ「マシン名」。
-#   ・サブコマンド無し = 学習（ablation/<名前>/train.sh）。run 名 = 起動時刻 yyyy_mmdd_HHMM、保存先 = runs/ablation/<名前>/<run>/（git 管理外）。
+#   ・サブコマンド無し = 学習（ablation/<名前>/train.sh）。run 名 = 起動時刻 yyyy_mmdd_HHMM、保存先 = machines.yaml の ablation_runs_checkpoints_dir/<名前>/<run>/（runs/ablation/…。git 管理外）。
 #     --flag はその ablation のオプションにそのまま渡る（設定 yaml より優先）。TensorBoard は machines.yaml の ablation_tb_port（6008）。
 #   ・resume <run> [latest|<epoch>] : その run の続きを学習（設定は checkpoint に入っている実効設定が基準）。
 #   ・infer : 推論（ablation/<名前>/infer.sh）。
@@ -97,17 +97,17 @@ done
 [ -n "$PY" ] || { echo "[start_ablation] python3 と pyyaml がホストに必要です (pip install pyyaml)" >&2; exit 1; }
 
 # --- machines.yaml から gpu_gen / host_data_root / container_data_root / tb_port を取る（欠落はエラー） ---
-IFS=$'\t' read -r GPU_GEN HOST_DATA_ROOT CONTAINER_DATA_ROOT TB_PORT TB_PORT_STAGE2 TB_PORT_ABLATION < <("$PY" - "$MACHINES" "$MACHINE" <<'PYEOF'
+IFS=$'\t' read -r GPU_GEN HOST_DATA_ROOT CONTAINER_DATA_ROOT TB_PORT TB_PORT_STAGE2 TB_PORT_ABLATION ABL_RUNS < <("$PY" - "$MACHINES" "$MACHINE" <<'PYEOF'
 import sys, yaml
 path, name = sys.argv[1], sys.argv[2]
 m = yaml.safe_load(open(path, encoding="utf-8"))
 if not isinstance(m, dict) or name not in m:
     sys.exit(f"[start_ablation] {path} にエントリ '{name}' がありません。候補: {list(m) if isinstance(m, dict) else '(不正な形式)'}  → start_ablation.sh の MACHINE かコマンド引数のマシン名を直してください")
 e = m[name]
-missing = [k for k in ("gpu_gen", "host_data_root", "container_data_root", "tb_port", "stage2_tb_port", "ablation_tb_port") if k not in e]
+missing = [k for k in ("gpu_gen", "host_data_root", "container_data_root", "tb_port", "stage2_tb_port", "ablation_tb_port", "ablation_runs_checkpoints_dir") if k not in e]
 if missing:
     sys.exit(f"[start_ablation] machines.yaml の '{name}' にキーがありません: {missing}")
-print("\t".join(str(e[k]) for k in ("gpu_gen", "host_data_root", "container_data_root", "tb_port", "stage2_tb_port", "ablation_tb_port")))  # tb_port / stage2_tb_port は compose が 3 ポートとも公開するため
+print("\t".join(str(e[k]) for k in ("gpu_gen", "host_data_root", "container_data_root", "tb_port", "stage2_tb_port", "ablation_tb_port", "ablation_runs_checkpoints_dir")))  # tb_port / stage2_tb_port は compose が 3 ポートとも公開するため
 PYEOF
 )
 
@@ -128,7 +128,7 @@ case "$GPU_GEN" in
 esac
 COMPOSE=("docker" "compose" "-f" "$ROOT/docker/compose.$GEN.yaml" "-p" "spicav5")
 export HOST_DATA_ROOT CONTAINER_DATA_ROOT TB_PORT TB_PORT_STAGE2 TB_PORT_ABLATION SPICA_MACHINE="$MACHINE"
-CHECKPOINTS_DIR="/workspace/runs/ablation/$ABLATION"   # この ablation の全 run（tb の logdir）。各 ablation の configs の checkpoints_dir と同じ場所（決まり: runs/ablation/<名前>）
+CHECKPOINTS_DIR="$ABL_RUNS/$ABLATION"   # この ablation の全 run（tb の logdir）
 echo "[start_ablation] ablation=${ABLATION:-(none)} machine=$MACHINE gpu_gen=$GPU_GEN -> $GEN | mount $HOST_DATA_ROOT -> $CONTAINER_DATA_ROOT | action=$ACTION ${BUILD:+(rebuild)}${RESUME:+ resume=$RESUME tag=$RESUME_TAG}"
 
 if [ "$ACTION" = down ]; then
@@ -198,9 +198,9 @@ start_tensorboard() {  # 全 run 表示（logdir = ablation_checkpoints_dir/<名
   local url="http://localhost:$TB_PORT_ABLATION"
   if ! tb_running_all; then
     tb_kill  # run 単位の TensorBoard（学習が起動したもの）が同じポートにいれば止めて、全 run 表示に切り替える
-    echo "[start_ablation] TensorBoard を起動: logdir=$CHECKPOINTS_DIR port=${TB_PORT_ABLATION}（ログ: /workspace/runs/ablation/tb_server.log）"
+    echo "[start_ablation] TensorBoard を起動: logdir=$CHECKPOINTS_DIR port=${TB_PORT_ABLATION}（ログ: $ABL_RUNS/tb_server.log）"
     "${COMPOSE[@]}" exec -T spicav5 mkdir -p "$CHECKPOINTS_DIR"
-    "${COMPOSE[@]}" exec -d spicav5 bash -c "tensorboard --logdir '$CHECKPOINTS_DIR' --port '$TB_PORT_ABLATION' --bind_all > /workspace/runs/ablation/tb_server.log 2>&1"
+    "${COMPOSE[@]}" exec -d spicav5 bash -c "tensorboard --logdir '$CHECKPOINTS_DIR' --port '$TB_PORT_ABLATION' --bind_all > $ABL_RUNS/tb_server.log 2>&1"
   else
     echo "[start_ablation] TensorBoard（全 run）は起動済み ($url)"
   fi

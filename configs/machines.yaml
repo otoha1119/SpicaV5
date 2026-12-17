@@ -24,6 +24,7 @@ PC1:                                   # 研究室 Windows 機
   stage2_tb_port: 6007     # Stage 2 の TensorBoard のポート（Stage 1 と別。同じマシンで両 Stage を同時に学習しても互いの TensorBoard を止めない）
   ablation_checkpoints_dir: /workspace/old/ablation/checkpoints   # アブレーション（old/ablation/<名前>/、bash old/start_ablation.sh）の run の保存先ルート。この下に <名前>/<run>/。Stage 1 / 2 は使わない（2026-10-27）
   ablation_tb_port: 6008   # アブレーションの TensorBoard のポート（Stage 1 の 6006、Stage 2 の 6007 とは別）
+  ablation_runs_checkpoints_dir: /workspace/runs/ablation   # 直下の ablation/<名前>/（bash start_ablation.sh、2026-12-18〜）の run の置き場。この下に <名前>/<run>/。名前を checkpoints_dir で終えているのは、監視ツール（watch/exporter.py）に run を見つけさせるため
   
 PC1_new:                               # PC1 で新データ（DataSet_new。評価専用症例そのものを学習に使う Stage 1 評価用。2026-10-28）。学習は --use_eval_only_cases を付ける
   gpu_gen: 30
@@ -60,6 +61,7 @@ PC2:                                   # 研究室 Windows 機
   stage2_tb_port: 6007     # Stage 2 の TensorBoard のポート（Stage 1 と別。同じマシンで両 Stage を同時に学習しても互いの TensorBoard を止めない）
   ablation_checkpoints_dir: /workspace/old/ablation/checkpoints   # アブレーション（old/ablation/<名前>/、bash old/start_ablation.sh）の run の保存先ルート。この下に <名前>/<run>/。Stage 1 / 2 は使わない（2026-10-27）
   ablation_tb_port: 6008   # アブレーションの TensorBoard のポート（Stage 1 の 6006、Stage 2 の 6007 とは別）
+  ablation_runs_checkpoints_dir: /workspace/runs/ablation   # 直下の ablation/<名前>/（bash start_ablation.sh、2026-12-18〜）の run の置き場。この下に <名前>/<run>/。名前を checkpoints_dir で終えているのは、監視ツール（watch/exporter.py）に run を見つけさせるため
 
 PC3:                                   # 研究室 Windows 機
   gpu_gen: 50                          # 30 | 40 | 50 | 0(CPU)。起動する compose の選択に使う
@@ -79,6 +81,7 @@ PC3:                                   # 研究室 Windows 機
   stage2_tb_port: 6007     # Stage 2 の TensorBoard のポート（Stage 1 と別。同じマシンで両 Stage を同時に学習しても互いの TensorBoard を止めない）
   ablation_checkpoints_dir: /workspace/old/ablation/checkpoints   # アブレーション（old/ablation/<名前>/、bash old/start_ablation.sh）の run の保存先ルート。この下に <名前>/<run>/。Stage 1 / 2 は使わない（2026-10-27）
   ablation_tb_port: 6008   # アブレーションの TensorBoard のポート（Stage 1 の 6006、Stage 2 の 6007 とは別）
+  ablation_runs_checkpoints_dir: /workspace/runs/ablation   # 直下の ablation/<名前>/（bash start_ablation.sh、2026-12-18〜）の run の置き場。この下に <名前>/<run>/。名前を checkpoints_dir で終えているのは、監視ツール（watch/exporter.py）に run を見つけさせるため
 
 PC4:                                   # 研究室 Windows 機
   gpu_gen: 40                          # 30 | 40 | 50 | 0(CPU)。起動する compose の選択に使う
@@ -98,6 +101,7 @@ PC4:                                   # 研究室 Windows 機
   stage2_tb_port: 6007     # Stage 2 の TensorBoard のポート（Stage 1 と別。同じマシンで両 Stage を同時に学習しても互いの TensorBoard を止めない）
   ablation_checkpoints_dir: /workspace/old/ablation/checkpoints   # アブレーション（old/ablation/<名前>/、bash old/start_ablation.sh）の run の保存先ルート。この下に <名前>/<run>/。Stage 1 / 2 は使わない（2026-10-27）
   ablation_tb_port: 6008   # アブレーションの TensorBoard のポート（Stage 1 の 6006、Stage 2 の 6007 とは別）
+  ablation_runs_checkpoints_dir: /workspace/runs/ablation   # 直下の ablation/<名前>/（bash start_ablation.sh、2026-12-18〜）の run の置き場。この下に <名前>/<run>/。名前を checkpoints_dir で終えているのは、監視ツール（watch/exporter.py）に run を見つけさせるため
 
 
 mac:                                   # 開発機（Docker、CPU）
@@ -118,3 +122,4 @@ mac:                                   # 開発機（Docker、CPU）
   stage2_tb_port: 6007     # Stage 2 の TensorBoard のポート（Stage 1 と別。同じマシンで両 Stage を同時に学習しても互いの TensorBoard を止めない）
   ablation_checkpoints_dir: /workspace/old/ablation/checkpoints   # アブレーション（old/ablation/<名前>/、bash old/start_ablation.sh）の run の保存先ルート。この下に <名前>/<run>/。Stage 1 / 2 は使わない（2026-10-27）
   ablation_tb_port: 6008   # アブレーションの TensorBoard のポート（Stage 1 の 6006、Stage 2 の 6007 とは別）
+  ablation_runs_checkpoints_dir: /workspace/runs/ablation   # 直下の ablation/<名前>/（bash start_ablation.sh、2026-12-18〜）の run の置き場。この下に <名前>/<run>/。名前を checkpoints_dir で終えているのは、監視ツール（watch/exporter.py）に run を見つけさせるため

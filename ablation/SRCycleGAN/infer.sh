@@ -7,13 +7,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 MACHINE="${SPICA_MACHINE:?SPICA_MACHINE が未設定です。bash start_ablation.sh から起動するか、export SPICA_MACHINE=<machine> してください}"
-IFS=$'\t' read -r EID_DIR GPU_GEN < <(python - "$MACHINE" <<'PYEOF'
+IFS=$'\t' read -r EID_DIR GPU_GEN RUNS_ROOT < <(python - "$MACHINE" <<'PYEOF'
 import sys, yaml
 name = sys.argv[1]
 m = yaml.safe_load(open("../../configs/machines.yaml", encoding="utf-8"))
 if name not in m:
     sys.exit(f"[infer.sh] configs/machines.yaml にエントリ '{name}' がありません。候補: {list(m)}")
-keys = ("eid_dir", "gpu_gen")
+keys = ("eid_dir", "gpu_gen", "ablation_runs_checkpoints_dir")
 missing = [k for k in keys if k not in m[name]]
 if missing:
     sys.exit(f"[infer.sh] machines.yaml の '{name}' にキーがありません: {missing}")
@@ -23,4 +23,4 @@ PYEOF
 if [ "$GPU_GEN" = 0 ]; then GPU_IDS="-1"; else GPU_IDS="0"; fi
 INPUT_ARGS=(--input_dir "$EID_DIR")
 for a in "$@"; do [ "$a" = "--input_dir" ] && INPUT_ARGS=(); done   # --input_dir が渡されていればそちらを使う
-python test.py --config configs/test.yaml --gpu_ids "$GPU_IDS" ${INPUT_ARGS[@]+"${INPUT_ARGS[@]}"} "$@"
+python test.py --config configs/test.yaml --checkpoints_dir "$RUNS_ROOT/SRCycleGAN" --gpu_ids "$GPU_IDS" ${INPUT_ARGS[@]+"${INPUT_ARGS[@]}"} "$@"

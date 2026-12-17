@@ -129,6 +129,7 @@ MACHINE = {
     "stage2_tb_port":      Key(int, None,                "Stage 2 の TensorBoard のポート（compose が両方公開するので start.sh も読む）。Stage 1 の TensorBoard は tb_port"),
     # アブレーション用（ablation/<名前>/、start_ablation.sh。2026-10-27）。Stage 1 は使わない（宣言だけ）
     "ablation_checkpoints_dir": Key(str, None,      "アブレーションの run の保存先ルート（ablation/<名前>/util/run_paths.py）。Stage 1 は使わない"),
+    "ablation_runs_checkpoints_dir": Key(str, None, "直下の ablation/<名前>/（start_ablation.sh、2026-12-18〜）の run の置き場。旧コードは使わない（宣言だけ）"),
     "ablation_tb_port":    Key(int, None,                "アブレーションの TensorBoard のポート（compose が 3 本とも公開するので start.sh も読む）。Stage 1 は使わない"),
 }
 

@@ -7,7 +7,7 @@ This script works for various settings of SR-CycleGAN, including:
 
 [SpicaV5] 上流 zhuofeng/SR-cycleGAN（08a6692）の train.py。ループの形は上流のまま。変えた所:
     - 設定は --config の yaml と --flag（options/base_options.py）。残したモデルは medical_cycle_gan だけ（倍率は sampling_times で決まる）
-    - 表示は visdom / HTML の代わりに TensorBoard（util/tb_visualizer.py）。epoch 末に 1 枚丸ごとのプレビューを保存
+    - 表示は visdom / HTML の代わりに TensorBoard（util/tb_visualizer.py）とターミナルの進捗バー（tqdm）。epoch 末に 1 枚丸ごとのプレビューを保存
     - 乱数の種を決める。再開用に <label>_state.pth（optimizer の状態と実効設定）を重みと一緒に保存する
 
 Example（コンテナの中、このディレクトリで。通常はリポジトリ直下の bash start_ablation.sh <マシン> SRCycleGAN から）:
@@ -16,6 +16,7 @@ Example（コンテナの中、このディレクトリで。通常はリポジ�
 See options/base_options.py and options/train_options.py for more training options.
 """
 import random
+import sys
 import time
 
 import numpy as np
@@ -40,6 +41,18 @@ if __name__ == '__main__':
     if opt.resume_state is not None:   # [SpicaV5] 再開: TensorBoard の横軸を続きにする
         total_iters = opt.resume_state['total_iters']
 
+    # [SpicaV5] ターミナルの進捗バー（全 epoch を通した枚数、残り時間、枚/秒、直近の損失）。ログの行は echo でバーを崩さずに出す
+    echo = print
+    bar = None
+    n_epochs = opt.niter + opt.niter_decay
+    if opt.tqdm:
+        from tqdm import tqdm
+        bar = tqdm(total=n_epochs * dataset_size, initial=(opt.epoch_count - 1) * dataset_size, unit='枚', dynamic_ncols=True,
+                   mininterval=5.0, smoothing=0.05, desc='SR-CycleGAN %s（batch %d）' % (opt.name, opt.batch_size), file=sys.stdout)
+        echo = bar.write
+        visualizer.echo = bar.write
+    last_print_time, last_print_iters = time.time(), total_iters
+
     for epoch in range(opt.epoch_count, opt.niter + opt.niter_decay + 1):    # outer loop for different epochs; we save the model by <epoch_count>, <epoch_count>+<save_latest_freq>
         epoch_start_time = time.time()  # timer for entire epoch
         iter_data_time = time.time()    # timer for data loading per iteration
@@ -54,6 +67,8 @@ if __name__ == '__main__':
             epoch_iter += opt.batch_size
             model.set_input(data)         # unpack data from dataset and apply preprocessing
             model.optimize_parameters(epoch)   # calculate loss functions, get gradients, update network weights
+            if bar is not None:
+                bar.update(opt.batch_size)
 
             if total_iters % opt.display_freq == 0:   # display images on TensorBoard
                 model.compute_visuals()
@@ -63,10 +78,16 @@ if __name__ == '__main__':
                 losses = model.get_current_losses()
                 t_comp = (time.time() - iter_start_time) / opt.batch_size
                 visualizer.print_current_losses(epoch, epoch_iter, losses, t_comp, t_data)
-                visualizer.plot_current_losses(total_iters, losses, model.optimizers[0].param_groups[0]['lr'])
+                lr = model.optimizers[0].param_groups[0]['lr']
+                img_per_sec = (total_iters - last_print_iters) / max(time.time() - last_print_time, 1e-9)   # データ読み込み・保存も含めた実際の速さ
+                last_print_time, last_print_iters = time.time(), total_iters
+                visualizer.plot_current_losses(total_iters, losses, lr, img_per_sec, epoch)
+                if bar is not None:
+                    bar.set_postfix_str('epoch %d/%d  G_A %.3f  D_A %.3f  cyc_A %.3f  ssim %.3f  lr %.1e' % (
+                        epoch, n_epochs, losses['G_A'], losses['D_A'], losses['cycle_A'], losses['clinical_ssim'], lr), refresh=False)
 
             if total_iters % opt.save_latest_freq == 0:   # cache our latest model every <save_latest_freq> iterations
-                print('saving the latest model (epoch %d, total_iters %d)' % (epoch, total_iters))
+                echo('saving the latest model (epoch %d, total_iters %d)' % (epoch, total_iters))
                 save_suffix = 'iter_%d' % total_iters if opt.save_by_iter else 'latest'
                 model.save_networks(save_suffix)
                 if epoch_iter >= dataset_size:   # [SpicaV5] ちょうど epoch の終わり: この epoch は済み
@@ -76,12 +97,15 @@ if __name__ == '__main__':
 
             iter_data_time = time.time()
         if epoch % opt.save_epoch_freq == 0:              # cache our model every <save_epoch_freq> epochs
-            print('saving the model at the end of epoch %d, iters %d' % (epoch, total_iters))
+            echo('saving the model at the end of epoch %d, iters %d' % (epoch, total_iters))
             model.save_networks('latest')
             model.save_networks(epoch)
             model.save_state('latest', epoch, total_iters)
             model.save_state(epoch, epoch, total_iters)
         visualizer.preview(model, epoch, total_iters)     # [SpicaV5] 1 枚丸ごとのプレビュー
 
-        print('End of epoch %d / %d \t Time Taken: %d sec' % (epoch, opt.niter + opt.niter_decay, time.time() - epoch_start_time))
+        echo('End of epoch %d / %d \t Time Taken: %d sec' % (epoch, opt.niter + opt.niter_decay, time.time() - epoch_start_time))
+        visualizer.end_of_epoch(epoch, total_iters, time.time() - epoch_start_time)
         model.update_learning_rate()                     # update learning rates at the end of every epoch.
+    if bar is not None:
+        bar.close()
