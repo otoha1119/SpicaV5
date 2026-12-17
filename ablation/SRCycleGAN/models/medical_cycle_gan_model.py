@@ -116,9 +116,10 @@ class MedicalCycleGANModel(BaseModel):
             self.criterionIdt = torch.nn.L1Loss()
             # initialize optimizers; schedulers will be automatically created by function <BaseModel.setup>.
             self.optimizer_G = torch.optim.Adam(itertools.chain(self.netG_A.parameters(), self.netG_B.parameters()), lr=opt.lr, betas=(opt.beta1, 0.999))
-            self.optimizer_D = torch.optim.Adam(itertools.chain(self.netD_A.parameters(), self.netD_B.parameters()), lr=opt.lr, betas=(opt.beta1, 0.999))
+            self.optimizer_D = torch.optim.Adam(itertools.chain(self.netD_A.parameters(), self.netD_B.parameters()), lr=opt.lr_D, betas=(opt.beta1, 0.999))
             self.optimizers.append(self.optimizer_G)
             self.optimizers.append(self.optimizer_D)
+            self.base_lrs = [opt.lr, opt.lr_D]   # [SpicaV5] optimizers と同じ順。再開時に実効設定の学習率へ合わせ直すのに使う
         self.setup_fast()  # [SpicaV5] fn_G_A / fn_G_B / fn_D_A / fn_D_B を作る（compile）
 
     def set_input(self, input):

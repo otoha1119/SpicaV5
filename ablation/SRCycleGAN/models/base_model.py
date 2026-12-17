@@ -89,6 +89,16 @@ class BaseModel(ABC):
             # [SpicaV5] 上流の再開はネットワークの重みだけを読む（Adam の状態は初期化される）。ここでは optimizer も state から戻す
             for i, optimizer in enumerate(self.optimizers):
                 optimizer.load_state_dict(opt.resume_state['optimizers'][i])
+            # [SpicaV5] 読み戻した optimizer の学習率は保存時の値。実効設定（--lr / --lr_D を再開時に変えられる）と今の epoch に合わせ直す
+            if opt.lr_policy != 'linear':
+                raise NotImplementedError('再開時の学習率の合わせ直しは lr_policy linear だけ実装しています: %s' % opt.lr_policy)
+            for optimizer, scheduler, base in zip(self.optimizers, self.schedulers, self.base_lrs):
+                factor = scheduler.lr_lambdas[0](0)   # 今の epoch（epoch_count）の倍率
+                scheduler.base_lrs = [base] * len(optimizer.param_groups)
+                for g in optimizer.param_groups:
+                    g['initial_lr'] = base
+                    g['lr'] = base * factor
+                print('[resume] 学習率 = %.3e（基準 %.3e × %.4f）' % (base * factor, base, factor))
             
         self.print_networks(opt.verbose)
 

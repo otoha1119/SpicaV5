@@ -48,6 +48,7 @@ direction: AtoB
 # ---- 学習（論文 Sec. 3.3.2）----
 batch_size: 4                 # [論文] "The mini-batch size of training was 4."
 lr: 0.00001                   # [論文] "We set the learning rate to 10−5"
+lr_D: 0.00001                 # 判別器の学習率。[論文] は G と分けていない（= lr と同じ値）。釣り合いが崩れたときだけ --lr_D で変える（研究者の指示 2026-12-18）
 niter: 100                    # [論文] 1〜100 epoch は一定
 niter_decay: 100              # [論文] 100〜200 epoch で線形に 0 へ
 lr_policy: linear             # [論文]
