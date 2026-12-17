@@ -1,0 +1,11 @@
+# ablation/SRCycleGAN/configs/test.yaml — SR-CycleGAN の推論（test.py）の設定。宣言は options/test_options.py。
+# ネットワークの形・正規化の窓など学習と共通のオプションは、ここには書かない（run の launch.yaml から引き継ぐ。書くとエラー）。
+# name（run 名）と input_dir は infer.sh / --flag で渡す。
+phase: test
+epoch: latest                 # 読む重み: <run>/<epoch>_net_G_A.pth（latest か epoch 番号。--epoch 200 のように渡す）
+checkpoints_dir: /workspace/runs/ablation/SRCycleGAN
+results_dir: /workspace/outputs/ablation/SRCycleGAN   # この下に <run>_<epoch>/<case>/<slice>.png
+eval: true                    # BN を eval モード（学習中に貯めた平均・分散）で使う。上流の test の default は false（その場の 1 枚の統計を使う）。論文に記載なし
+tile_size: 0                  # 0 = 512 を丸ごと G1 に通す。128 = 学習と同じ 128×128 に重なりなしで切って 1 枚ずつ（上流 medicaltest.py のやり方、論文 Sec. 2.4 "images of size n×n"）
+num_test: 100000000           # 通す枚数の上限
+cases: []                     # 入力のうち通す症例。空 = 全部（--cases EID-049 EID-1021 のように渡す）

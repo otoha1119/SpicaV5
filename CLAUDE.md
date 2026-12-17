@@ -26,6 +26,7 @@
 ## リポジトリの構成（2026-11-11 整理）
 
 - `stage1/` `stage2/`（直下）: **新しい実装**。ブランチ `028-f_main-redraw_create` で実装中（main にはまだ無い）。新しい学習結果の置き場は `runs/stage1/`・`runs/stage2/`（コンテナ内 `/workspace/runs/...`、git 管理外。`machines.yaml` のキーは 028 ブランチで足す）
+- `ablation/`（直下）: **比較手法**（2026-12-18〜、ブランチ `038-f_main-ablation_sr_cyclegan_upstream`）。今は `SRCycleGAN`（著者公開コード zhuofeng/SR-cycleGAN を削って置いたもの。パラメータは論文どおり、データ読み込みと Docker だけ合わせた）。起動は `bash start_ablation.sh [マシン名] SRCycleGAN [infer|tb|shell|down|build] [resume <run> [latest|<epoch>]] [--flag value]`、設定は `ablation/SRCycleGAN/configs/{train,test}.yaml`、説明 `ablation/SRCycleGAN/README.md`、上流との差分 `ablation/SRCycleGAN/UPSTREAM.md`。学習結果は `runs/ablation/SRCycleGAN/<run>/`、推論の出力は `outputs/ablation/SRCycleGAN/`
 - `old/`: 2026-11-11 以前の実装（旧 Stage 1 / Stage 2 / ablation と起動 sh）。説明は `old/README.md`。起動は `bash old/start.sh` / `bash old/start2.sh` / `bash old/start_ablation.sh`。旧コードの学習結果・出力も `old/` 配下（`old/stage1/checkpoints`・`old/stage2/checkpoints`・`old/ablation/checkpoints`・`old/output`。`configs/machines.yaml` の `*checkpoints_dir`）
 - 共有: `configs/`（`machines.yaml` = マシン定義、`eval_only.yaml` = 評価専用症例、`splits/`）、`docker/`（世代別 compose / Dockerfile。リポジトリは `/workspace` にマウント）、`create_dataset/`
 - 監視: `watch/`（train-watch。説明は `watch/README.md`）

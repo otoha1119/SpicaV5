@@ -1,0 +1,91 @@
+# ablation/SRCycleGAN/configs/train.yaml — SR-CycleGAN の学習の設定。宣言は options/{base,train}_options.py と models/medical_cycle_gan_model.py。
+# ここに無いキー・未知のキー・型違いは起動時にエラー（既定値は無い）。コマンドの --flag が最優先。実効値は <run>/launch.yaml に残る。
+# 書いていないキー（name / eid_dir / pcd1024_dir / num_threads / gpu_ids / tb_port）は train.sh が machines.yaml と起動時刻から渡す。
+#
+# 値の出どころ（詳しくは UPSTREAM.md と docs/reference/value_ledger.md の ABL-SR-*）:
+#   [論文]   Zheng et al., J Med Imaging 9(2) 024003 (2022)。2026-12-18 に PMC8983071 の本文で確認
+#   [コード] 著者公開コード zhuofeng/SR-cycleGAN（08a6692）の default。論文に書かれていない項目はこれ
+#   [適合]   このリポジトリのデータ・環境に合わせた値
+# 論文とコードが食い違う項目は論文の値にしてある（コメントの「コード: …」が上流の default）。
+
+# ---- モデル（損失の重み: 論文 Table 1）----
+model: medical_cycle_gan
+lambda_clinical_ssim: 1.0     # [論文] λ1  1 − SSIM(x, f↓(G1(x)))
+clinical_ssim_loss: 1.0       # [コード] > 0 でこの項を使う
+lambda_micro_ssim: 1.0        # [論文] λ2  1 − SSIM(y, f↑(G2(y)))
+micro_ssim_loss: 1.0          # [コード] > 0 でこの項を使う
+lambda_downsample_loss: 0.7   # [論文] λ3  ‖x − f↓(G1(x))‖²。コード: 1.0
+downsample_loss: 1.0          # [コード] > 0 でこの項を使う
+lambda_upsample_loss: 0.3     # [論文] λ4  ‖y − f↑(G2(y))‖²。コード: 1.0
+upsample_loss: 1.0            # [コード] > 0 でこの項を使う
+lambda_G_A: 1.0               # [論文] λ5  GAN（G1, D1）
+lambda_G_B: 1.0               # [論文] λ6  GAN（G2, D2）
+lambda_A: 1.0                 # [論文] λ7  cycle（x 側）
+lambda_B: 1.0                 # [論文] λ7  cycle（y 側）
+lambda_identity: 0.0          # [論文] Eq. 8 に identity の項が無い。コード: 0.2
+cycle_loss: l2                # [論文] Eq. 1, 5, 6 squared l2（cycle / downsample / upsample の 3 つ）。コード: l1
+gan_mode: vanilla             # [論文] Eq. 2 の log の形（BCEWithLogits）。コード: lsgan
+pool_size: 50                 # [コード] 論文に記載なし
+
+# ---- ネットワーク ----
+clinical2micronetG: clinical_to_micro_resnet_9blocks   # [論文] Sec. 4.2 "The number of Resblocks in generator G1 of our method was 9"
+micro2clinicalnetG: micro_to_clinical_resnet_9blocks   # [コード]
+sampling_times: 1             # [適合] 2^1 = 2 倍（EID512 → PCD1024）。論文は 3（8 倍）
+norm: batch                   # [論文] Sec. 4.2 "Conv+BN+ReLU"。コード: instance
+ngf: 64                       # [コード]
+ndf: 64                       # [コード]
+netD: basic                   # [コード] 70×70 PatchGAN。論文は "CNN-based discriminator" とだけ
+n_layers_D: 3                 # [コード]
+init_type: normal             # [コード]
+init_gain: 0.02               # [コード]
+no_dropout: true              # [コード] medical_cycle_gan が既定にしている
+input_nc: 1
+output_nc: 1
+medical_input_nc: 1
+medical_output_nc: 1
+direction: AtoB
+
+# ---- 学習（論文 Sec. 3.3.2）----
+batch_size: 4                 # [論文] "The mini-batch size of training was 4."
+lr: 0.00001                   # [論文] "We set the learning rate to 10−5"
+niter: 100                    # [論文] 1〜100 epoch は一定
+niter_decay: 100              # [論文] 100〜200 epoch で線形に 0 へ
+lr_policy: linear             # [論文]
+lr_decay_iters: 50            # [コード] lr_policy: step のときだけ使う
+beta1: 0.5                    # [コード] 論文は "Adam" とだけ
+seed: 0                       # [適合] 上流は種を決めない
+precision: fp32               # [適合] fp32 | bf16（G の forward だけ）。論文どおりの計算は fp32
+compile: true                 # [適合] torch.compile（計算の中身は同じ）
+
+# ---- データ ----
+dataset_mode: spica_2D
+clinical_patch_size: 128      # [適合] 論文は 32（8 倍）。micro を論文と同じ 256 にして、2 倍の関係から 128
+micro_patch_size: 256         # [論文] Sec. 3.3.1 "2000 patches of the size of 256×256 pixels randomly from each μCT case"
+patches_per_epoch: 10000      # [論文] Sec. 3.3.1 "the total numbers of clinical and μCT patches were both 10,000"
+max_dataset_size: 40000       # [コード]
+serial_batches: false         # [コード]
+split_file: configs/splits/eid_v5.yaml       # [適合] EID の症例分割。train の症例だけ使う
+eval_only_file: configs/eval_only.yaml       # [適合] 評価専用症例（学習から外す）
+pcd_cases: [PCD-003, PCD-004, PCD-005, PCD-006, PCD-007, PCD-008, PCD-009, PCD-010, PCD-011, PCD-012, PCD-013, PCD-014, PCD-015, PCD-016]   # [適合] 主系統の Stage 2 の train 症例と同じ
+hu_offset: 1400.0             # [適合] stored = HU + 1400
+hu_min: -1400.0               # [適合] 正規化の窓（主系統と同じ）。論文は clinical を [−1000, 2500] HU に切って [−1, 1]
+hu_max: 4096.0
+
+# ---- 保存と表示（計算には関わらない）----
+checkpoints_dir: /workspace/runs/ablation/SRCycleGAN   # この下に <run>/（コンテナ内のパス。runs/ は git 管理外）
+phase: train
+continue_train: false
+epoch: latest                 # 再開のときに読む重み（latest か epoch 番号）
+epoch_count: 1
+load_iter: 0
+save_latest_freq: 5000        # patch 数（上流と同じ）。<run>/latest_* を上書き
+save_epoch_freq: 5            # 5 epoch ごとに <epoch>_net_*.pth を残す（1 回 約 70 MB）。上流は 1
+save_by_iter: false
+print_freq: 100               # patch 数
+display_freq: 2000            # patch 数。TensorBoard に patch の絵
+verbose: false
+preview_eid: EID-049/EID-049-079.png   # epoch 末に 1 枚丸ごと超解像して保存（test 側の症例 = 学習に使わない）
+preview_pcd: PCD-002/PCD-002-236.png   # 見比べ用の PCD1024
+preview_eval: true            # プレビューの G1 は eval モード（configs/test.yaml の eval と揃える）
+display_hu_min: -1400.0       # 表示は HU −1400〜3000
+display_hu_max: 3000.0
