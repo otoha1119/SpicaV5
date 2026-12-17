@@ -45,17 +45,22 @@ def to_display(norm, opt, hu_lo, hu_hi):
     return ((hu - hu_lo) / (hu_hi - hu_lo)).clamp(0, 1)
 
 
+def _is_png(entry):
+    """PNG のファイルか。名前が . で始まるものは数えない（macOS が外付けディスクに作る ._<名前>.png は画像ではない）。"""
+    return entry.is_file() and entry.name.lower().endswith('.png') and not entry.name.startswith('.')
+
+
 def list_cases(root):
     """root/<case>/<slice>.png → {case: [slice のパス（名前順）]}。直下に PNG があるときは {'': [...]}。"""
     root = str(root)
     if not os.path.isdir(root):
         raise RuntimeError('フォルダがありません: %s' % root)
     out = {}
-    flat = sorted(e.path for e in os.scandir(root) if e.is_file() and e.name.lower().endswith('.png'))
+    flat = sorted(e.path for e in os.scandir(root) if _is_png(e))
     if flat:
         out[''] = flat
-    for d in sorted((e for e in os.scandir(root) if e.is_dir()), key=lambda e: e.name):
-        files = sorted(e.path for e in os.scandir(d.path) if e.is_file() and e.name.lower().endswith('.png'))
+    for d in sorted((e for e in os.scandir(root) if e.is_dir() and not e.name.startswith('.')), key=lambda e: e.name):
+        files = sorted(e.path for e in os.scandir(d.path) if _is_png(e))
         if files:
             out[d.name] = files
     return out
